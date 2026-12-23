@@ -1,0 +1,10 @@
+/** A registry in progress. It lives in this browser until the person creates an account and publishes. */
+export interface DraftItem { source: 'partner' | 'external'; productId?: string; url?: string; name: string; image: string; price: number; seller: string }
+export interface Draft { step: number; occasion: string; title: string; hosts: string; eventDate: string; story: string; cover: string; privacy: 'public' | 'unlisted' | 'private'; items: DraftItem[] }
+export const EMPTY: Draft = { step: 0, occasion: '', title: '', hosts: '', eventDate: '', story: '', cover: '', privacy: 'unlisted', items: [] };
+const KEY = 'impano:draft:1'; let memory: Draft = EMPTY;
+export function loadDraft(): Draft { try { const s = localStorage.getItem(KEY); if (s) return { ...EMPTY, ...JSON.parse(s) }; } catch { /* fall back to memory */ } return memory; }
+export function saveDraft(d: Draft) { memory = d; try { localStorage.setItem(KEY, JSON.stringify(d)); } catch { try { localStorage.setItem(KEY, JSON.stringify({ ...d, cover: '' })); } catch { /* keep in memory */ } } }
+export function clearDraft() { memory = EMPTY; try { localStorage.removeItem(KEY); } catch { /* nothing stored */ } }
+export const sameItem = (a: DraftItem, b: DraftItem) => (a.productId ? a.productId === b.productId : a.url === b.url && a.name === b.name);
+export function addToDraft(i: DraftItem) { const d = loadDraft(); if (!d.items.some((x) => sameItem(x, i))) saveDraft({ ...d, items: [...d.items, i] }); }

@@ -1,0 +1,62 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { AppError, type Env, conflict, iso, rid, slugify } from '../core/env';
+import { hashPassword, sha256, verifyPassword } from '../core/crypto';
+import { type C, type SessionTransport, type Vars, body, limit, me, normalPhone, openSession, text } from '../core/http';
+import { notifyAdmins } from '../services/notify';
+const login = z.string().trim().min(1, 'Enter your phone number or email.');
+const password = z.string().min(8, 'Use at least 8 characters.').max(200);
+/** People sign in with whichever they gave us: a phone number or an email address. */
+function identity(v: string): { email: string | null; phone: string | null } | null {
+  if (v.includes('@')) return z.email().safeParse(v).success ? { email: v.toLowerCase(), phone: null } : null;
+  const p = normalPhone(v); return p ? { email: null, phone: p } : null;
+}
+export function authRoutes(e: Env, t: SessionTransport) {
+  const r = new Hono<Vars>();
+  const session = (c: C) => {
+    const u = c.get('user');
+    return { user: u && { id: u.id, name: u.name, role: u.role, email: u.email, phone: u.phone }, unread: u ? e.db.get<{ n: number }>('SELECT count(*) n FROM notifications WHERE user_id=? AND read_at IS NULL', u.id)!.n : 0, demo: e.demo, testPayments: e.payments.test };
+  };
+  let decoy: Promise<string> | undefined;
+  r.get('/session', (c) => c.json(session(c)));
+  r.post('/login', limit(e, 'login', 12, 60_000), async (c) => {
+    const b = await body(c, z.object({ login, password: z.string().min(1, 'Enter your password.') }));
+    const id = identity(b.login);
+    const u = id && e.db.get("SELECT * FROM users WHERE (email=? OR phone=?) AND status='active'", id.email, id.phone);
+    // Same work either way, so timing doesn't reveal which accounts exist.
+    const ok = await verifyPassword(b.password, u?.password_hash ?? (await (decoy ??= hashPassword(rid()))));
+    if (!u || !ok) throw new AppError(401, 'bad_login', 'That phone number or email and password don’t match.');
+    await openSession(e, t, c, u.id); c.set('user', u as any); return c.json(session(c));
+  });
+  const createUser = async (c: C, name: string, who: string, pw: string, role: 'customer' | 'retailer', retailerId: string | null) => {
+    const id = identity(who);
+    if (!id) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { login: 'Enter a phone number like 078 812 3456, or an email address.' });
+    if (e.db.get('SELECT 1 FROM users WHERE email=? OR phone=?', id.email, id.phone)) throw new AppError(422, 'taken', 'You already have an account.', { login: 'There’s already an account with this. Sign in instead.' });
+    const u = { id: `us_${rid()}`, role, name, ...id, retailer_id: retailerId };
+    e.db.run('INSERT INTO users (id,role,name,email,phone,password_hash,retailer_id,created_at) VALUES (?,?,?,?,?,?,?,?)', u.id, role, name, id.email, id.phone, await hashPassword(pw), retailerId, iso(e));
+    await openSession(e, t, c, u.id); c.set('user', u);
+  };
+  r.post('/signup', limit(e, 'signup', 8, 60_000), async (c) => {
+    const b = await body(c, z.object({ name: text(80, 'Enter your name.'), login, password }));
+    await createUser(c, b.name, b.login, b.password, 'customer', null);
+    return c.json(session(c), 201);
+  });
+  r.post('/retailer-application', limit(e, 'signup', 8, 60_000), async (c) => {
+    const b = await body(c, z.object({ business: text(80, 'Enter your business name.'), location: text(120, 'Tell us where you’re based.'), tagline: text(120, 'Tell us what you sell.'), name: text(80, 'Enter your name.'), login, password }));
+    if (c.get('user')) throw conflict('Sign out first: a shop needs its own account.');
+    const id = identity(b.login), rt = `rt_${rid()}`;
+    let slug = slugify(b.business) || rt; if (e.db.get('SELECT 1 FROM retailers WHERE slug=?', slug)) slug += `-${rid(4)}`;
+    e.db.run("INSERT INTO retailers (id,slug,name,tagline,location,contact_name,phone,email,status,created_at) VALUES (?,?,?,?,?,?,?,?,'pending',?)", rt, slug, b.business, b.tagline, b.location, b.name, id?.phone ?? null, id?.email ?? null, iso(e));
+    try { await createUser(c, b.name, b.login, b.password, 'retailer', rt); } catch (x) { e.db.run('DELETE FROM retailers WHERE id=?', rt); throw x; }
+    notifyAdmins(e, `${b.business} applied to sell`, b.location, '/admin/retailers');
+    return c.json(session(c), 201);
+  });
+  r.post('/logout', async (c) => {
+    const tok = t.read(c); t.clear(c);
+    if (tok) e.db.run('DELETE FROM sessions WHERE token_hash=?', await sha256(tok));
+    return c.json({ ok: true });
+  });
+  r.get('/notifications', (c) => c.json(e.db.all('SELECT id,title,body,href,read_at,created_at FROM notifications WHERE user_id=? ORDER BY created_at DESC, rowid DESC LIMIT 40', me(c).id)));
+  r.post('/notifications/read', (c) => { e.db.run('UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL', iso(e), me(c).id); return c.json({ ok: true }); });
+  return r;
+}
