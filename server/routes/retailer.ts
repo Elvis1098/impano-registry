@@ -29,7 +29,7 @@ export function retailerRoutes(e: Env) {
       // Demand signal: gifts people have asked for but nobody has bought yet.
       wanted: e.db.all(`SELECT p.id,p.name,p.image,p.stock,count(*) n, sum(p.price*i.qty) value FROM registry_items i JOIN products p ON p.id=i.product_id JOIN registries g ON g.id=i.registry_id WHERE p.retailer_id=? AND i.status='active' AND g.status='active'
         AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.item_id=i.id AND o.status NOT IN ('gift_selected','awaiting_contributions','cancelled','refunded')) GROUP BY p.id ORDER BY n DESC, value DESC LIMIT 5`, id),
-      funding: e.db.get("SELECT count(*) n, coalesce(sum(o.total),0) value, coalesce(sum((SELECT sum(amount) FROM contributions c WHERE c.order_id=o.id AND c.status='confirmed')),0) raised FROM orders o WHERE o.retailer_id=? AND o.status='awaiting_contributions'", id),
+      funding: e.db.get("SELECT count(*) n, coalesce(sum(o.total),0) value, coalesce(sum((SELECT sum(amount) FROM allocations a WHERE a.order_id=o.id AND a.status='active')),0) raised FROM orders o WHERE o.retailer_id=? AND o.status='awaiting_contributions'", id),
       weeks: weeks(id),
     });
   });

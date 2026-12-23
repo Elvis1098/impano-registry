@@ -79,9 +79,67 @@ def shelf():
     for x, z, f, s in P:
         with group((x, 0, z), 0, s): f()
     basket(.8, loc=(-.55, 0, 1.51)); gift(.28, .24, .18, BUR, '#e9c9b4', (.05, 0, 1.51), .2); basket(.6, c=GRN, loc=(.5, 0, 1.51)); 
+def paperplane(loc, rz=0, s=1):
+    P = mat(IV, .8)
+    with group(loc, rz, s):
+        me = bpy.data.meshes.new('pp'); me.from_pydata([(0, -.3, 0), (0, .22, 0), (-.17, .22, .045), (.17, .22, .045), (0, .22, -.075)], [], [(0, 2, 1), (0, 1, 3), (0, 1, 4)]); o = obj(me, P, smooth=False); m = o.modifiers.new('t', 'SOLIDIFY'); m.thickness = .003
+def globe(loc, s=1):
+    with group(loc, 0, s):
+        cyl(.1, .02, (0, 0, 0), M(WALNUT)); cyl(.012, .07, (0, 0, .02), mat(GOLD, .3, metal=1)); torus(.165, .006, (0, 0, .25), mat(GOLD, .3, metal=1), (math.pi/2, .4, 0)); sphere(.15, (0, 0, .25), mat('#7f9c97', .5, coat=.4))
+        r = random.Random(5)
+        for i in range(15): a, b, k = r.uniform(-3, -.1), r.uniform(-.9, 1.1), r.uniform(.07, .115); d = .153-k; sphere(k, (d*math.cos(a)*math.cos(b), d*math.sin(a)*math.cos(b), .25+d*math.sin(b)), mat('#d9b98a', .7))
+def passport(loc, rz=0, c=BUR):
+    with group(loc, rz): box(.125, .175, .01, (0, 0, 0), mat(c, .6), .004); cyl(.026, .0012, (0, .015, .0098), mat(GOLD, .4, metal=1), bev=.0004); box(.06, .007, .0012, (0, -.05, .0098), mat(GOLD, .4, metal=1), .0002)
+def pencils(loc):
+    with group(loc):
+        lathe([(0, 0), (.04, 0), (.043, .004), (.045, .1), (.041, .1), (.039, .01), (0, .01)], mat(CLAY, .7)); r = random.Random(2)
+        for i, c in enumerate((GRN, GOLD, BUR, IV, BLU)): a = i*1.25; tube([(.018*math.cos(a), .018*math.sin(a), .012), (.034*math.cos(a), .034*math.sin(a), .17+.02*(i % 2))], .0042, mat(c, .5))
+def carton(w, d, h, loc, rz=0, open_=False):
+    K, T = mat('#c79a68', .92, bump=.08, bscale=90), mat('#e6cfa8', .5)
+    with group(loc, rz):
+        box(w, d, h, (0, 0, 0), K, .006); box(w*1.003, .055, .002, (0, 0, h-.0006), T, .0005); box(.0025, .055, h*.3, (w/2+.0005, 0, h*.7), T, .0004); box(.0025, .055, h*.3, (-w/2-.0005, 0, h*.7), T, .0004)
+        box(w*.3, .002, h*.24, (-w*.22, -d/2-.0008, h*.2), mat(IV, .8), .0004)
+def sewing(loc, rz=0, s=1):
+    C, G = mat(GRN, .25, coat=.8), mat(GOLD, .25, metal=1)
+    with group(loc, rz, s):
+        box(.44, .19, .035, (0, 0, 0), M(WALNUT), .008); box(.4, .15, .03, (0, 0, .035), C, .012); box(.085, .1, .21, (.145, 0, .06), C, .03); box(.35, .085, .075, (0, 0, .225), C, .03); box(.075, .085, .12, (-.145, 0, .15), C, .025)
+        cyl(.0055, .075, (-.145, 0, .08), mat('#d8d8d8', .2, metal=1)); box(.03, .045, .004, (-.145, -.005, .067), mat('#d8d8d8', .2, metal=1), .001); cyl(.062, .02, (.185, 0, .262), G, (0, math.pi/2, 0)); cyl(.02, .02, (.2, 0, .262), C, (0, math.pi/2, 0))
+        cyl(.004, .07, (.06, 0, .3), G); spool((.06, 0, .302), BUR); cyl(.014, .008, (-.145, -.043, .2), G, (math.pi/2, 0, 0)); box(.15, .001, .018, (.0, -.043, .25), G, .0003)
+def spool(loc, c, s=1):
+    with group(loc, 0, s): cyl(.021, .006, (0, 0, 0), M(OAK), bev=.002); cyl(.017, .04, (0, 0, .006), mat(c, .7, sheen=.5), bev=.003); cyl(.021, .006, (0, 0, .046), M(OAK), bev=.002)
+def sunhat(loc, s=1, tilt=0):
+    W = mat('#e3c791', .9, bump=.5, bscale=120)
+    with group(loc, 0, s): lathe([(.0, .1), (.05, .1), (.085, .085), (.098, .05), (.103, .008), (.15, .004), (.205, -.004), (.206, .0), (.15, .009), (.107, .014)], W, ripple=lambda a, t: .02*math.sin(a*3)*t); lathe([(.1045, .012), (.1025, .035), (.101, .035), (.1, .012)], mat(BUR, .6))
+def journey():
+    plinth(1.0, .56, .1, (.0, .04, 0), '#c98b6c')
+    with group((-.24, .12, .1), .22, 1.15): suitcase()
+    books((.26, .06, .1), -.2); globe((.26, .07, .2525), .95); passport((-.02, -.36, 0), .35); passport((.13, -.34, 0), -.2, GRN); paperplane((.56, .1, .66), .9, 1.0); basket(.55, loc=(-.68, -.05, 0)); gift(.17, .15, .11, IV, BUR, (.66, -.12, 0), -.3)
+def study():
+    plinth(1.0, .5, .08, (0, .05, 0), '#c78468'); books((-.3, .05, .08), .15); books((-.3, .05, .2325), -.12); cap((-.3, .05, .385))
+    with group((.12, -.02, .08), -.18, 1.15): laptop()
+    with group((.46, .16, .08), 0, .85): lamp()
+    pencils((-.02, -.13, .08)); gift(.16, .14, .1, GRN, '#e9c9b4', (-.6, -.16, 0), .3); basket(.45, loc=(.62, -.14, 0))
+def business():
+    plinth(.86, .46, .1, (0, .05, 0), '#cf9a77'); sewing((-.05, .05, .1), .25, 1.15)
+    for i, c in enumerate((BUR, CLAY, IV, GRN)): soft(.27-.01*i, .19, .035, (.36, .1, .1+.031*i), mat(c, .9, sheen=.4), .3, .006, i)
+    for x, y, c in ((-.34, -.1, GOLD), (-.28, -.14, CLAY), (-.38, -.16, BLU)): spool((x, y, .1), c, 1.25)
+    spool((.36, .1, .23), GOLD, 1.3); basket(.6, c=GRN, loc=(-.58, .05, 0)); gift(.17, .15, .11, BUR, IV, (.6, -.12, 0), -.3)
+    tube([(.05, -.12, .102), (.14, -.15, .102), (.2, -.1, .102), (.27, -.14, .102), (.33, -.2, .06), (.34, -.23, .004), (.42, -.28, .003)], .0012, mat(GOLD, .6), flat=.008)
+def moving():
+    carton(.46, .38, .34, (-.3, .06, 0), .12); carton(.36, .3, .26, (-.33, .06, .34), -.12); carton(.34, .3, .25, (.22, -.02, 0), -.2)
+    with group((.22, -.02, .25), .1, .8): lamp()
+    plant((.62, .16, 0), 1.0, GRN, 18, 6); gift(.2, .17, .13, BUR, '#e9c9b4', (-.02, -.34, 0), .3)
+    with group((-.72, -.02, 0), 0, .95): vase()
+    basket(.5, loc=(-.35, .06, .6)); 
+def honeymoon():
+    plinth(1.0, .56, .08, (0, .06, 0), '#d6a184')
+    with group((-.22, .14, .08), .2, 1.15): suitcase()
+    with group((.14, .1, .08), -.25, .9): suitcase()
+    sunhat((-.05, -.36, .012), .95); glasses_pair((.38, -.08, .08)); plant((.66, .24, 0), 1.0, CLAY, 16, 9); basket(.55, c=GRN, loc=(-.6, .02, 0))
 SC = dict(hero=(hero, '#dcab96', (1800, 1200), dict(yaw=-4, pitch=9, margin=.8)), wedding=(wedding, '#e9d6c5', (1600, 1000), dict(yaw=-6, pitch=10, margin=1.1)), birthday=(birthday, '#edc9b9', (1600, 1000), dict(yaw=0, pitch=8, margin=1.02)),
  baby=(baby, '#c9d1c1', (1600, 1000), dict(yaw=-8, pitch=12, margin=1.02)), home=(home, '#d9b09b', (1600, 1000), dict(yaw=-6, pitch=11, margin=.9)), graduation=(graduation, '#e8dcc6', (1600, 1000), dict(yaw=-4, pitch=13, margin=1.05)),
- festive=(festive, '#dcab96', (1600, 1000), dict(yaw=0, pitch=9, margin=1.05)), groupgift=(groupgift, '#c9d1c1', (1200, 1400), dict(yaw=-14, pitch=8, margin=1.0)), shelf=(shelf, '#e8dcc6', (1500, 1200), dict(yaw=-12, pitch=5, margin=1.0)))
+ festive=(festive, '#dcab96', (1600, 1000), dict(yaw=0, pitch=9, margin=1.05)), groupgift=(groupgift, '#c9d1c1', (1200, 1400), dict(yaw=-14, pitch=8, margin=1.0)), journey=(journey, '#dfc3a6', (1600, 1000), dict(yaw=-5, pitch=10, margin=1.0)), study=(study, '#c9d1c1', (1600, 1000), dict(yaw=-4, pitch=11, margin=1.0)), business=(business, '#e8dcc6', (1600, 1000), dict(yaw=-6, pitch=13, margin=1.0)),
+ moving=(moving, '#edc9b9', (1600, 1000), dict(yaw=-6, pitch=10, margin=1.05)), honeymoon=(honeymoon, '#e9d6c5', (1600, 1000), dict(yaw=-5, pitch=10, margin=1.02)), shelf=(shelf, '#e8dcc6', (1500, 1200), dict(yaw=-12, pitch=5, margin=1.0)))
 if __name__ == '__main__':
     out, k, smp = sys.argv[1], float(sys.argv[2]), int(sys.argv[3])
     for n in sys.argv[4:] or list(SC):

@@ -1,6 +1,6 @@
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api } from './api';
-export interface SessionUser { id: string; name: string; role: 'customer' | 'retailer' | 'admin'; email: string | null; phone: string | null }
+export interface SessionUser { id: string; name: string; role: 'customer' | 'retailer' | 'admin'; email: string | null; phone: string | null; photo: string }
 export interface Session { user: SessionUser | null; unread: number; demo: boolean; testPayments: boolean }
 const Ctx = createContext<{ session: Session | null; set(s: Session): void; refresh(): Promise<void>; signOut(): Promise<void> }>(null!);
 export const useSession = () => useContext(Ctx);

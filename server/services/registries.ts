@@ -1,5 +1,7 @@
 import { type Env, type Row, notFound, rid, slugify } from '../core/env';
+import { LIVE } from './allocations';
 import { listItems, sweep } from './gifting';
+import { listGoals } from './goals';
 export function owned(e: Env, userId: string, id: string) {
   const r = e.db.get('SELECT * FROM registries WHERE id=? AND owner_id=?', id, userId);
   if (!r) throw notFound('That registry');
@@ -13,13 +15,14 @@ export function uniqueSlug(e: Env, title: string) {
 }
 export function stats(e: Env, r: Row) {
   const items = listItems(e, r.id);
-  const m = e.db.get<{ s: number; n: number }>("SELECT coalesce(sum(amount),0) s, count(*) n FROM contributions WHERE registry_id=? AND status='confirmed'", r.id)!;
+  const goals = listGoals(e, r.id, true), at = (kind: string) => e.db.get<{ s: number }>(`SELECT coalesce(sum(amount),0) s FROM allocations WHERE registry_id=? AND kind=? AND status IN ${LIVE}`, r.id, kind)!.s;
+  const people = e.db.get<{ n: number }>("SELECT count(*) n FROM contributions WHERE registry_id=? AND status='confirmed'", r.id)!.n, forGifts = at('item'), forGoals = at('goal'), waiting = at('waiting');
   const claims = e.db.get<{ n: number }>("SELECT count(*) n FROM external_claims WHERE registry_id=? AND status='bought'", r.id)!.n;
-  return { items: items.length, gifted: items.filter((i) => i.state === 'gifted' || i.state === 'claimed').length, funding: items.filter((i) => i.state === 'funding').length, raised: m.s, gifts: m.n + claims, value: items.reduce((s, i) => s + i.total, 0), views: r.views, shares: r.shares };
+  return { items: items.length, gifted: items.filter((i) => i.state === 'gifted' || i.state === 'claimed').length, funding: items.filter((i) => i.state === 'funding').length, raised: forGifts + forGoals + waiting, forGifts, forGoals, waiting, goals: goals.length, goalsReached: goals.filter((g) => ['reached', 'used'].includes(g.state)).length, goalsTarget: goals.reduce((s, g) => s + g.target, 0), gifts: people + claims, value: items.reduce((s, i) => s + i.total, 0), views: r.views, shares: r.shares };
 }
 /** What the owner sees about a registry. Never send this shape to guests. */
 export const ownerView = (e: Env, r: Row) => ({
-  id: r.id, slug: r.slug, occasion: r.occasion, title: r.title, hosts: r.hosts, story: r.story, eventDate: r.event_date, cover: r.cover, privacy: r.privacy, accessCode: r.access_code, status: r.status, shortfall: r.shortfall,
+  id: r.id, slug: r.slug, occasion: r.occasion, title: r.title, hosts: r.hosts, story: r.story, eventDate: r.event_date, cover: r.cover, coverPos: r.cover_pos, privacy: r.privacy, accessCode: r.access_code, status: r.status, shortfall: r.shortfall,
   delivery: { name: r.delivery_name, phone: r.delivery_phone, area: r.delivery_area, notes: r.delivery_notes }, createdAt: r.created_at, stats: stats(e, r),
 });
 /** What anyone with the link sees. No contact details, no address, no anonymous names, no individual amounts. */
@@ -27,11 +30,12 @@ export function guestView(e: Env, r: Row) {
   sweep(e);
   const wishes = e.db.all(
     `SELECT name, anonymous, message, at FROM (
-       SELECT name, anonymous, message, confirmed_at at FROM contributions WHERE registry_id=?1 AND status='confirmed'
+       SELECT name, anonymous, message, confirmed_at at FROM contributions WHERE registry_id=?1 AND status='confirmed' AND NOT EXISTS (SELECT 1 FROM goals g WHERE g.id=goal_id AND g.visibility='private')
        UNION ALL SELECT name, anonymous, message, created_at FROM external_claims WHERE registry_id=?1 AND status='bought')
      ORDER BY at DESC LIMIT 60`, r.id);
+  const avatar = e.db.get('SELECT photo FROM users WHERE id=?', r.owner_id)!.photo;
   return {
-    slug: r.slug, occasion: r.occasion, title: r.title, hosts: r.hosts, story: r.story, eventDate: r.event_date, cover: r.cover, status: r.status, shortfall: r.shortfall, privacy: r.privacy,
+    slug: r.slug, avatar, coverPos: r.cover_pos, goals: listGoals(e, r.id, false), occasion: r.occasion, title: r.title, hosts: r.hosts, story: r.story, eventDate: r.event_date, cover: r.cover, status: r.status, shortfall: r.shortfall, privacy: r.privacy,
     items: listItems(e, r.id).map(({ productId: _p, holdReason: _h, ...i }) => i),
     givers: wishes.length, wishes: wishes.filter((w) => w.message).map((w) => ({ name: w.anonymous ? null : w.name, message: w.message, at: w.at })),
   };
@@ -39,8 +43,8 @@ export function guestView(e: Env, r: Row) {
 /** Everyone who gave, for the owner's thank-you list. Anonymous givers stay anonymous here too. */
 export function givers(e: Env, registryId: string) {
   return e.db.all(
-    `SELECT c.id, 'gift' kind, c.name, c.contact, c.anonymous, c.message, c.amount, c.status, c.confirmed_at at, c.thanked_at, i.name item, i.id item_id, o.total FROM contributions c JOIN registry_items i ON i.id=c.item_id JOIN orders o ON o.id=c.order_id WHERE c.registry_id=?1 AND c.status IN ('confirmed','refund_due','refunded')
-     UNION ALL SELECT c.id, 'external', c.name, c.contact, c.anonymous, c.message, 0, c.status, c.created_at, c.thanked_at, i.name, i.id, 0 FROM external_claims c JOIN registry_items i ON i.id=c.item_id WHERE c.registry_id=?1 AND c.status<>'released'
+    `SELECT c.id, 'gift' kind, c.name, c.contact, c.anonymous, c.message, c.amount, c.status, c.confirmed_at at, c.thanked_at, coalesce(i.name,l.title) item, coalesce(i.id,l.id) item_id, coalesce(o.total,0) total, l.id IS NOT NULL goal FROM contributions c LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN orders o ON o.id=c.order_id LEFT JOIN goals l ON l.id=c.goal_id WHERE c.registry_id=?1 AND c.status IN ('confirmed','refund_due','refunded')
+     UNION ALL SELECT c.id, 'external', c.name, c.contact, c.anonymous, c.message, 0, c.status, c.created_at, c.thanked_at, i.name, i.id, 0, 0 FROM external_claims c JOIN registry_items i ON i.id=c.item_id WHERE c.registry_id=?1 AND c.status<>'released'
      ORDER BY at DESC`, registryId,
-  ).map((g) => ({ id: g.id, kind: g.kind, name: g.anonymous ? null : g.name, contact: g.anonymous ? '' : g.contact, message: g.message, amount: g.amount, whole: g.amount === g.total && g.total > 0, status: g.status, at: g.at, thanked: !!g.thanked_at, item: g.item, itemId: g.item_id }));
+  ).map((g) => ({ id: g.id, kind: g.kind, name: g.anonymous ? null : g.name, contact: g.anonymous ? '' : g.contact, message: g.message, amount: g.amount, whole: g.amount === g.total && g.total > 0, status: g.status, at: g.at, thanked: !!g.thanked_at, item: g.item, itemId: g.item_id, goal: !!g.goal }));
 }

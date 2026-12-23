@@ -8,10 +8,10 @@ test('an order moves through the shop to delivery, and only then earns commissio
   await shop('POST', `/retailer/orders/${o.id}/deliver`, {}); const r = reconcile(w.env); assert.equal(r.commission - before, 42_500, '5% of 850,000'); assert.ok(r.balanced);
   assert.equal((await w.guest('GET', `/receipts/${token}`)).body.orderStatus, 'delivered');
 });
-test('declining refunds every contributor, restores stock and reopens the gift', async () => {
+test('when a shop declines, specific money is refunded and flexible money waits for the owner', async () => {
   const w = await world(), shop = await w.login('shop'), admin = await w.login('admin'), stock = () => w.env.db.get<{ stock: number }>("SELECT stock FROM products WHERE name LIKE 'Double-door%'")!.stock, s0 = stock(), { o } = await funded(w);
   assert.equal(stock(), s0 - 1); assert.equal((await shop('POST', `/retailer/orders/${o.id}/decline`, { note: '' })).status, 409, 'a reason is needed'); assert.equal((await shop('POST', `/retailer/orders/${o.id}/decline`, { note: 'Out of stock' })).status, 200); assert.equal(stock(), s0);
-  const due = w.env.db.all("SELECT * FROM refunds WHERE order_id=?", o.id); assert.equal(due.length, 5); assert.equal(due.reduce((n, x) => n + x.amount, 0), 850_000);
+  const due = w.env.db.all("SELECT * FROM refunds WHERE order_id=?", o.id); assert.equal(due.length, 3); assert.equal(due.reduce((n, x) => n + x.amount, 0), 350_000); assert.equal(w.env.db.get("SELECT sum(amount) n FROM allocations WHERE kind='waiting' AND status='active'")!.n, 500_000);
   for (const f of due) assert.equal((await admin('POST', `/admin/refunds/${f.id}`, {})).status, 200); assert.equal((await admin('POST', `/admin/refunds/${due[0]!.id}`, {})).status, 409, 'never refunded twice');
   assert.equal(w.env.db.get('SELECT status FROM orders WHERE id=?', o.id)!.status, 'refunded'); assert.equal((await w.item('Double-door fridge')).state, 'available'); assert.ok(reconcile(w.env).balanced);
 });

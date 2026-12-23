@@ -29,10 +29,11 @@ app.get('*', (c) => {
   if (/\.\w{2,5}$/.test(c.req.path)) return c.notFound();
   const slug = /^\/r\/([\w-]+)/.exec(c.req.path)?.[1], g = slug ? env.db.get('SELECT * FROM registries WHERE slug=?', slug) : undefined;
   const origin = process.env.PUBLIC_URL ?? new URL(c.req.url).origin, hidden = !g || g.privacy === 'private' || g.status === 'blocked';
-  const title = slug ? (hidden ? 'You’re invited to a gift registry' : `${g.title}: gift registry`) : `${BRAND.name}: gift registries for every occasion`;
-  const desc = slug ? (hidden ? 'Open the link to see it.' : (g.story || `See what ${g.hosts} would love, and give together.`).slice(0, 180)) : BRAND.tagline;
-  const img = hidden || !g.cover.startsWith('/') ? '/img/s/hero.jpg' : g.cover;
-  const tags = `<title>${esc(title)}</title><meta name="description" content="${esc(desc)}"><meta property="og:type" content="website"><meta property="og:site_name" content="${BRAND.name}"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}"><meta property="og:image" content="${esc(origin + img)}"><meta name="twitter:card" content="summary_large_image">${slug && g?.privacy !== 'public' ? '<meta name="robots" content="noindex">' : ''}`;
+  const gid = slug && /^\/r\/[\w-]+\/goal\/([\w-]+)/.exec(c.req.path)?.[1], goal = gid && g && !hidden ? env.db.get("SELECT * FROM goals WHERE id=? AND registry_id=? AND status<>'removed'", gid, g.id) : undefined;
+  const title = goal ? `${goal.title}: ${g!.hosts}` : slug ? (hidden ? 'You’re invited to a gift registry' : `${g.title}: gift registry`) : `${BRAND.name}: gift registries for every occasion`;
+  const desc = goal ? (goal.why || `Help ${g!.hosts} make it happen. Any amount counts.`).slice(0, 180) : slug ? (hidden ? 'Open the link to see it.' : (g.story || `See what ${g.hosts} would love, and give together.`).slice(0, 180)) : BRAND.tagline;
+  const pic = goal?.image ?? g?.cover, img = hidden || !pic?.startsWith('/') ? '/img/s/hero.jpg' : pic;
+  const tags = `<title>${esc(title)}</title><meta name="description" content="${esc(desc)}"><meta property="og:type" content="website"><meta property="og:site_name" content="${BRAND.name}"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}"><meta property="og:image" content="${esc(origin + img)}"><meta name="twitter:card" content="summary_large_image">${slug && (g?.privacy !== 'public' || goal?.visibility === 'private') ? '<meta name="robots" content="noindex">' : ''}`;
   const known = !slug || g; return c.html(html.replace(/<title>[\s\S]*?<\/title>/, () => tags), known ? 200 : 404);
 });
 serve({ fetch: app.fetch, port }, () => console.log(`Impano is running at http://localhost:${port}${env.demo ? ' (demonstration data, test payments)' : ''}`));

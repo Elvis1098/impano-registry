@@ -48,6 +48,6 @@ test('the price is fixed once someone has paid towards a gift', async () => {
 });
 test('an external gift can be reserved by one person only', async () => {
   const w = await world(), i = await w.item('Cast-iron'), p = `/r/${w.slug}/items/${i.id}`; const a = await w.guest('POST', `${p}/claim`, { name: 'Jo' }); assert.equal(a.status, 201);
-  assert.equal((await w.guest('POST', `${p}/claim`, { name: 'Sam' })).status, 409); assert.equal((await w.guest('POST', `${p}/gift`, { name: 'Sam', method: 'card' })).status, 409, 'we never take money for external gifts');
+  assert.equal((await w.guest('POST', `${p}/claim`, { name: 'Sam' })).status, 409); assert.equal((await w.guest('POST', `${p}/gift`, { name: 'Sam', method: 'card', preference: 'specific' })).status, 409, 'we never take money for external gifts');
   await w.guest('POST', `/claims/${a.body.token}`, { status: 'released' }); assert.equal((await w.item('Cast-iron')).state, 'available');
 });

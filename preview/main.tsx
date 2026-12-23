@@ -19,8 +19,8 @@ import { openWasm } from './db';
 import { clear, load, save } from './store';
 const HOME = import.meta.env.VITE_PREVIEW_URL ?? '';
 // An artifact's address only carries a plain #name, so routes worth sharing are spelled with hyphens.
-const toHash = (p: string) => { const m = /^\/(r|receipt|reserved)\/([\w-]+)$/.exec(p.split('?')[0]!); return m ? `${m[1]}-${m[2]}` : p === '/' ? '' : /^\/(find|gifts|help|sell|login|create)$/.test(p) ? p.slice(1) : null; };
-const fromHash = (h: string) => { const x = h.replace(/^#/, ''), m = /^(r|receipt|reserved)-([\w-]+)$/.exec(x); return m ? `/${m[1]}/${m[2]}` : /^(find|gifts|help|sell|login|create)$/.test(x) ? `/${x}` : '/'; };
+const toHash = (p: string) => { const g = /^\/r\/([\w-]+)\/goal\/(gl_\w+)$/.exec(p.split('?')[0]!); if (g) return `goal-${g[2]}-${g[1]}`; const m = /^\/(r|receipt|reserved)\/([\w-]+)$/.exec(p.split('?')[0]!); return m ? `${m[1]}-${m[2]}` : p === '/' ? '' : /^\/(find|gifts|given|help|sell|login|create)$/.test(p) ? p.slice(1) : null; };
+const fromHash = (h: string) => { const x = h.replace(/^#/, ''), g = /^goal-(gl_[a-z0-9]+)-([\w-]+)$/i.exec(x); if (g) return `/r/${g[2]}/goal/${g[1]}`; const m = /^(r|receipt|reserved)-([\w-]+)$/.exec(x); return m ? `/${m[1]}/${m[2]}` : /^(find|gifts|given|help|sell|login|create)$/.test(x) ? `/${x}` : '/'; };
 async function start(hot: { path?: string }) {
   let kept = await load(), token = kept?.token, db = await openWasm(kept?.db).catch(() => openWasm());
   const secret = crypto.randomUUID(), make = async () => { const env: Env = { db, demo: true, secureCookies: false, clock: { now: () => Date.now() }, fetchLink: null, payments: new SandboxProvider(secret), storage: { saveImage: async (b, mime) => { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return `data:${mime};base64,${btoa(s)}`; } } }; if (migrate(db)) await seedDemo(env); return createApi(env, { read: () => token, write: (_c, t) => { token = t; }, clear: () => { token = undefined; } }, () => 'this-browser'); };
@@ -29,7 +29,7 @@ async function start(hot: { path?: string }) {
   Object.assign(host, {
     preview: true, asset: (s: string) => (s.startsWith('/img/') ? `.${s}` : s), shareUrl: (p: string) => { const h = toHash(p); return (HOME || location.href.split('#')[0]!) + (h ? `#${h}` : ''); },
     request: async (path: string, i: RequestInit) => { const r = await app.fetch(new Request(`http://impano.preview${path}`, { method: i.method, headers: i.headers, body: i.body })); if (i.method !== 'GET') keep(); return r; },
-    reset: async () => { clearTimeout(timer); await clear(); try { localStorage.removeItem('impano:draft:1'); sessionStorage.clear(); } catch { /* blocked */ } location.hash = ''; location.reload(); },
+    reset: async () => { clearTimeout(timer); await clear(); try { for (const k of ['impano:draft:1', 'impano:given']) localStorage.removeItem(k); sessionStorage.clear(); } catch { /* blocked */ } location.hash = ''; location.reload(); },
   });
   let path = '/';
   function Address() {

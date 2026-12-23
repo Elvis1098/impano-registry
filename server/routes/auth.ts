@@ -15,7 +15,7 @@ export function authRoutes(e: Env, t: SessionTransport) {
   const r = new Hono<Vars>();
   const session = (c: C) => {
     const u = c.get('user');
-    return { user: u && { id: u.id, name: u.name, role: u.role, email: u.email, phone: u.phone }, unread: u ? e.db.get<{ n: number }>('SELECT count(*) n FROM notifications WHERE user_id=? AND read_at IS NULL', u.id)!.n : 0, demo: e.demo, testPayments: e.payments.test };
+    return { user: u && { id: u.id, name: u.name, role: u.role, email: u.email, phone: u.phone, photo: e.db.get<{ photo: string }>('SELECT photo FROM users WHERE id=?', u.id)!.photo }, unread: u ? e.db.get<{ n: number }>('SELECT count(*) n FROM notifications WHERE user_id=? AND read_at IS NULL', u.id)!.n : 0, demo: e.demo, testPayments: e.payments.test };
   };
   let decoy: Promise<string> | undefined;
   r.get('/session', (c) => c.json(session(c)));

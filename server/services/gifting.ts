@@ -1,10 +1,12 @@
 /** What a gift costs, what has been given, and taking new gifts without ever selling the same one twice. */
-import { HOLD_MINUTES, MIN_CONTRIBUTION, rwf } from '../../shared/domain';
+import { HOLD_MINUTES, MIN_CONTRIBUTION, type Preference, rwf } from '../../shared/domain';
 import { AppError, type Env, type Row, conflict, iso, notFound, rid } from '../core/env';
 import type { PaymentEvent } from './payment-provider';
-import { advance, cancelOrder, requestRefund, setStatus } from './orders';
+import { LIVE, allocate, refundAllocation, sweepMoney } from './allocations';
+import { checkGoalGift, goalReached, goalView } from './goals';
+import { advance, cancelOrder, setStatus } from './orders';
 import { post } from './ledger';
-import { notify } from './notify';
+import { notify, tell } from './notify';
 
 export interface ItemView {
   id: string; name: string; image: string; source: 'partner' | 'external'; seller: string; url: string | null; category: string | null; productId: string | null;
@@ -19,19 +21,20 @@ const OPEN = ['gift_selected', 'awaiting_contributions'];
 export function sweep(e: Env) {
   const now = iso(e);
   const due = e.db.all("SELECT id, order_id FROM contributions WHERE status='pending' AND hold_until < ?", now);
-  if (!due.length) return;
+  if (!due.length) return sweepMoney(e);
   e.db.tx(() => {
     for (const c of due) {
       e.db.run("UPDATE contributions SET status='expired' WHERE id=?", c.id);
       e.db.run("UPDATE payments SET status='expired', updated_at=? WHERE contribution_id=? AND status IN ('initiated','pending')", now, c.id);
-      releaseIfEmpty(e, c.order_id);
+      if (c.order_id) releaseIfEmpty(e, c.order_id);
     }
+    sweepMoney(e);
   });
 }
 function releaseIfEmpty(e: Env, orderId: string) {
   const o = e.db.get('SELECT * FROM orders WHERE id=?', orderId)!;
-  const live = e.db.get<{ n: number }>("SELECT count(*) n FROM contributions WHERE order_id=? AND status IN ('pending','confirmed')", orderId)!.n;
-  if (o.status === 'gift_selected' && !live) cancelOrder(e, o.id, 'Checkout wasn’t completed', 'system');
+  const live = e.db.get("SELECT 1 FROM contributions WHERE order_id=? AND status='pending'", orderId) ?? e.db.get(`SELECT 1 FROM allocations WHERE order_id=? AND status IN ${LIVE}`, orderId);
+  if (OPEN.includes(o.status) && !live) cancelOrder(e, o.id, 'Checkout wasn’t completed', 'system');
 }
 const ITEM_SQL = `SELECT i.*, p.price p_price, p.stock, p.status p_status, p.category, p.description p_desc, t.name t_name, t.status t_status, t.delivery_note
   FROM registry_items i LEFT JOIN products p ON p.id=i.product_id LEFT JOIN retailers t ON t.id=p.retailer_id`;
@@ -54,7 +57,8 @@ function view(e: Env, i: Row): ItemView {
     return { ...base, seller: i.seller, price: i.price, total: i.price * i.qty, group: false, state: c ? 'claimed' : 'available', raised: 0, held: 0, remaining: i.price * i.qty, left: c ? 0 : i.qty, gifted: c?.status === 'bought' ? i.qty : 0, givers: 0, orderStatus: null, holdReason: null };
   }
   const orders = e.db.all("SELECT * FROM orders WHERE item_id=? AND status NOT IN ('cancelled','refunded') ORDER BY created_at DESC", i.id);
-  const sums = e.db.all<{ order_id: string; status: string; s: number; n: number }>("SELECT order_id, status, sum(amount) s, count(*) n FROM contributions WHERE item_id=? AND status IN ('pending','confirmed') GROUP BY 1,2", i.id);
+  // Money that has arrived is counted by where it is now; money still being paid, by what it's being paid for.
+  const sums = [...e.db.all<{ order_id: string; status: string; s: number; n: number }>(`SELECT order_id, 'confirmed' status, sum(amount) s, count(DISTINCT contribution_id) n FROM allocations WHERE item_id=? AND status IN ${LIVE} GROUP BY 1`, i.id), ...e.db.all<{ order_id: string; status: string; s: number; n: number }>("SELECT order_id, 'pending' status, sum(amount) s, count(*) n FROM contributions WHERE item_id=? AND status='pending' GROUP BY 1", i.id)];
   const sum = (o: string, st: string) => sums.find((x) => x.order_id === o && x.status === st);
   const group = !!i.group_enabled && i.qty === 1;
   const g = group ? orders[0] : undefined;
@@ -73,42 +77,51 @@ function view(e: Env, i: Row): ItemView {
     givers: sums.filter((x) => x.status === 'confirmed').reduce((s, x) => s + x.n, 0), orderStatus: last?.status ?? null, holdReason: last?.hold_reason ?? null };
 }
 
-export interface GiftInput { amount?: number; qty: number; name: string; contact: string; anonymous: boolean; message: string; method: string; phone: string }
+export interface GiftInput { amount?: number; qty: number; name: string; contact: string; reach: string; anonymous: boolean; message: string; preference: Preference; method: string; phone: string; userId?: string | null }
+/** The order that contributions to a gift gather in. Opened by whoever puts money there first. */
+export function openOrder(e: Env, reg: Row, it: ItemView, qty = 1): Row {
+  const open = it.group && e.db.get("SELECT * FROM orders WHERE item_id=? AND status IN ('gift_selected','awaiting_contributions')", it.id); if (open) return open;
+  const prod = e.db.get('SELECT * FROM products WHERE id=?', it.productId)!, id = `or_${rid()}`, n = e.db.get<{ n: number }>('SELECT count(*) n FROM orders')!.n;
+  e.db.run(`INSERT INTO orders (id,number,registry_id,item_id,retailer_id,product_id,is_group,qty,unit_price,total,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    id, `IM-${1001 + n}`, reg.id, it.id, prod.retailer_id, prod.id, it.group ? 1 : 0, qty, it.price, it.price * qty, 'gift_selected', iso(e), iso(e));
+  e.db.run('INSERT INTO order_events VALUES (?,?,?,?,?,?)', `ev_${rid()}`, id, 'gift_selected', '', 'guest', iso(e));
+  return e.db.get('SELECT * FROM orders WHERE id=?', id)!;
+}
 /** Reserves the gift (or part of it) and opens a payment. The reservation lapses by itself after HOLD_MINUTES. */
 export async function startGift(e: Env, reg: Row, itemId: string, g: GiftInput) {
-  if (reg.status !== 'active') throw conflict('This registry is no longer taking gifts.');
-  sweep(e);
-  const made = e.db.tx(() => {
+  return pay(e, reg, g, () => {
     const it = getItem(e, reg.id, itemId);
     if (it.source !== 'partner') throw conflict('This gift is bought directly from another website.');
     if (it.state === 'gifted') throw conflict('Someone has just given this gift. There are others to choose from.', 'gone');
     if (it.state === 'unavailable') throw conflict('The shop is out of stock right now, so we can’t take payment for this gift.', 'gone');
     if (it.state === 'reserved') throw conflict('Another guest is paying for this right now. If they don’t finish, it opens up again within 15 minutes.', 'held');
-    const prod = e.db.get('SELECT * FROM products WHERE id=?', it.productId)!;
-    let amount: number, qty = 1, order: Row | undefined;
+    let amount: number, qty = 1;
     if (it.group) {
       amount = g.amount ?? it.remaining;
       const min = Math.min(MIN_CONTRIBUTION, it.remaining);
       if (amount > it.remaining) throw new AppError(422, 'too_much', `Only ${rwf(it.remaining)} is still needed.`, { amount: `Only ${rwf(it.remaining)} is still needed for this gift.` });
       if (amount < min) throw new AppError(422, 'too_little', `The smallest contribution is ${rwf(min)}.`, { amount: `The smallest contribution is ${rwf(min)}.` });
-      order = e.db.get("SELECT * FROM orders WHERE item_id=? AND status IN ('gift_selected','awaiting_contributions')", itemId);
     } else {
       qty = g.qty; amount = qty * it.price;
       if (qty > it.left) throw new AppError(422, 'too_many', `Only ${it.left} left to give.`, { qty: `Only ${it.left} left to give.` });
     }
-    if (!order) {
-      order = { id: `or_${rid()}`, status: 'gift_selected' };
-      const n = e.db.get<{ n: number }>('SELECT count(*) n FROM orders')!.n;
-      e.db.run(`INSERT INTO orders (id,number,registry_id,item_id,retailer_id,product_id,is_group,qty,unit_price,total,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        order.id, `IM-${1001 + n}`, reg.id, itemId, prod.retailer_id, prod.id, it.group ? 1 : 0, qty, it.price, it.price * qty, 'gift_selected', iso(e), iso(e));
-      e.db.run('INSERT INTO order_events VALUES (?,?,?,?,?,?)', `ev_${rid()}`, order.id, 'gift_selected', '', 'guest', iso(e));
-    }
-    const c = { id: `ct_${rid()}`, token: rid(26) }, pay = `py_${rid()}`;
-    e.db.run('INSERT INTO contributions (id,token,registry_id,item_id,order_id,amount,name,contact,anonymous,message,status,hold_until,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      c.id, c.token, reg.id, itemId, order.id, amount, g.name, g.contact, g.anonymous ? 1 : 0, g.message, 'pending', iso(e, HOLD_MINUTES * 60000), iso(e));
+    return { amount, item: itemId, order: openOrder(e, reg, it, qty).id as string, goal: null, what: it.name };
+  });
+}
+/** The same checkout for a goal. There is no order: a goal's money is used later, through a payment the owner asks for. */
+export async function startGoalGift(e: Env, reg: Row, goalId: string, g: GiftInput) {
+  return pay(e, reg, g, () => { const v = checkGoalGift(e, reg.id, goalId, g.amount); return { amount: g.amount!, item: null, order: null, goal: goalId, what: v.title }; });
+}
+async function pay(e: Env, reg: Row, g: GiftInput, reserve: () => { amount: number; item: string | null; order: string | null; goal: string | null; what: string }) {
+  if (reg.status !== 'active') throw conflict('This registry is no longer taking gifts.');
+  sweep(e);
+  const made = e.db.tx(() => {
+    const r = reserve(), c = { id: `ct_${rid()}`, token: rid(26) }, pay = `py_${rid()}`;
+    e.db.run('INSERT INTO contributions (id,token,registry_id,item_id,order_id,goal_id,amount,preference,user_id,name,contact,reach,anonymous,message,status,hold_until,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      c.id, c.token, reg.id, r.item, r.order, r.goal, r.amount, g.preference, g.userId ?? null, g.name, g.contact, g.reach, g.anonymous ? 1 : 0, g.message, 'pending', iso(e, HOLD_MINUTES * 60000), iso(e));
     e.db.run('INSERT INTO payments (id,contribution_id,provider,method,amount,status,payer_hint,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)',
-      pay, c.id, e.payments.id, g.method, amount, 'initiated', g.phone ? `•••${g.phone.slice(-3)}` : '', iso(e), iso(e));
-    return { ...c, pay, amount, orderId: order.id as string, item: it.name };
+      pay, c.id, e.payments.id, g.method, r.amount, 'initiated', g.phone ? `•••${g.phone.slice(-3)}` : '', iso(e), iso(e));
+    return { ...c, pay, amount: r.amount, orderId: r.order, item: r.what };
   });
   try {
     const ch = await e.payments.createCharge({ reference: made.pay, amount: made.amount, currency: 'RWF', method: g.method, phone: g.phone || undefined, description: made.item });
@@ -117,7 +130,7 @@ export async function startGift(e: Env, reg: Row, itemId: string, g: GiftInput) 
   } catch {
     e.db.tx(() => {
       e.db.run("UPDATE payments SET status='failed', failure='Provider unavailable', updated_at=? WHERE id=?", iso(e), made.pay);
-      e.db.run("UPDATE contributions SET status='failed' WHERE id=?", made.id); releaseIfEmpty(e, made.orderId);
+      e.db.run("UPDATE contributions SET status='failed' WHERE id=?", made.id); if (made.orderId) releaseIfEmpty(e, made.orderId);
     });
     throw new AppError(502, 'provider_down', 'The payment service didn’t respond. Nothing was charged, so it’s safe to try again.');
   }
@@ -135,23 +148,23 @@ export function applyPaymentEvent(e: Env, ev: PaymentEvent) {
     if (ev.type === 'failed') {
       if (p.status === 'failed') return;
       e.db.run("UPDATE payments SET status='failed', failure=?, updated_at=? WHERE id=?", ev.reason ?? 'Declined', iso(e), p.id);
-      if (c.status === 'pending') { e.db.run("UPDATE contributions SET status='failed' WHERE id=?", c.id); releaseIfEmpty(e, c.order_id); }
+      if (c.status === 'pending') { e.db.run("UPDATE contributions SET status='failed' WHERE id=?", c.id); if (c.order_id) releaseIfEmpty(e, c.order_id); }
       return;
     }
     e.db.run("UPDATE payments SET status='succeeded', failure=NULL, updated_at=? WHERE id=?", iso(e), p.id);
-    post(e, p.id, [{ account: 'provider', debit: p.amount }, { account: 'gift_funds', credit: p.amount }]);
-    const reg = e.db.get('SELECT * FROM registries WHERE id=?', c.registry_id)!;
-    if (c.status !== 'pending' && !reopen(e, c)) {
-      requestRefund(e, c, 'Payment arrived after the reservation ended'); return;
-    }
+    const goal = c.goal_id && e.db.get('SELECT * FROM goals WHERE id=?', c.goal_id);
+    post(e, p.id, [{ account: 'provider', debit: p.amount }, { account: goal ? 'goal_funds' : 'gift_funds', credit: p.amount }]);
+    const reg = e.db.get('SELECT * FROM registries WHERE id=?', c.registry_id)!, ok = c.status === 'pending' || reopen(e, c);
+    const a = allocate(e, { contribution_id: c.id, registry_id: c.registry_id, kind: goal ? 'goal' : 'item', item_id: c.item_id, order_id: c.order_id, goal_id: c.goal_id, amount: c.amount });
     e.db.run("UPDATE contributions SET status='confirmed', confirmed_at=? WHERE id=?", iso(e), c.id);
-    const item = e.db.get('SELECT name FROM registry_items WHERE id=?', c.item_id)!;
-    notify(e, reg.owner_id, `${c.anonymous ? 'Someone' : c.name} gave ${rwf(c.amount)}`, `Towards ${item.name}`, `/me/r/${reg.id}?tab=thanks`);
-    advance(e, c.order_id);
+    if (!ok) { refundAllocation(e, a, 'Payment arrived after the reservation ended'); tell(e, c.id, 'Your payment is being refunded', 'It arrived after the reservation ended, and someone else had already given this.', true); return; }
+    notify(e, reg.owner_id, `${c.anonymous ? 'Someone' : c.name} gave ${rwf(c.amount)}`, `Towards ${goal ? goal.title : e.db.get('SELECT name FROM registry_items WHERE id=?', c.item_id)!.name}`, `/me/r/${reg.id}?tab=thanks`);
+    if (goal) goalReached(e, goal.id); else advance(e, c.order_id);
   });
 }
 /** A late payment still counts if its share of the gift is free. */
 function reopen(e: Env, c: Row) {
+  if (c.goal_id) { if (!e.db.get("SELECT 1 FROM goals WHERE id=? AND status='active'", c.goal_id)) return false; const g = goalView(e, c.registry_id, c.goal_id); return g.state === 'open' && g.remaining >= c.amount; }
   const it = e.db.get("SELECT 1 FROM registry_items WHERE id=? AND status='active'", c.item_id) && getItem(e, c.registry_id, c.item_id);
   const o = e.db.get('SELECT * FROM orders WHERE id=?', c.order_id)!;
   if (!it || !['available', 'funding'].includes(it.state)) return false;

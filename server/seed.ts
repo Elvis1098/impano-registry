@@ -2,7 +2,9 @@
 import { DEFAULT_COMMISSION_BPS } from '../shared/domain';
 import { type Env, iso, rid } from './core/env';
 import { hashPassword } from './core/crypto';
-import { applyPaymentEvent, startGift } from './services/gifting';
+import { type MoveRequest, moveMoney, planMove } from './services/allocations';
+import { applyPaymentEvent, startGift, startGoalGift } from './services/gifting';
+import { addGoal, decidePayout, postUpdate, requestPayout } from './services/goals';
 import { recordPayout } from './services/ledger';
 import { fulfil, cancelOrder } from './services/orders';
 import { notifyAdmins } from './services/notify';
@@ -71,15 +73,18 @@ export async function seedDemo(e: Env) {
   };
   const item = (r: string, k: string, o: { pri?: string; group?: boolean; qty?: number; note?: string } = {}) => { const id = `it_${rid()}`, p = e.db.get('SELECT p.*, t.name seller FROM products p JOIN retailers t ON t.id=p.retailer_id WHERE p.id=?', P[k]!)!; e.db.run('INSERT INTO registry_items (id,registry_id,source,product_id,name,image,price,seller,qty,priority,group_enabled,note,position,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, r, 'partner', p.id, p.name, p.image, p.price, p.seller, o.qty ?? 1, o.pri ?? 'love', o.group ? 1 : 0, o.note ?? '', 0, iso(e)); return id; };
   const ext = (r: string, name: string, price: number, url: string, seller: string, note = '') => { const id = `it_${rid()}`; e.db.run("INSERT INTO registry_items (id,registry_id,source,name,price,url,seller,priority,note,created_at) VALUES (?,?,'external',?,?,?,?,'nice',?,?)", id, r, name, price, url, seller, note, iso(e)); return id; };
-  const give = async (r: string, it: string, name: string, d: number, o: { amount?: number; msg?: string; anon?: boolean; method?: string; outcome?: 'failed'; thanked?: boolean } = {}) => {
+  const give = async (r: string, it: string, name: string, d: number, o: { amount?: number; msg?: string; anon?: boolean; method?: string; outcome?: 'failed'; thanked?: boolean; pref?: 'flexible' | 'specific' } = {}) => {
     day(d); const g = e.db.get('SELECT * FROM registries WHERE id=?', r)!;
-    const x = await startGift(e, g, it, { amount: o.amount, qty: 1, name, contact: o.anon ? '' : `+2507880002${String(ph++).slice(-2)}`, anonymous: !!o.anon, message: o.msg ?? '', method: o.method ?? 'momo', phone: o.method === 'card' ? '' : '+250788000321' });
+    const x = await (it.startsWith('gl_') ? startGoalGift : startGift)(e, g, it, { preference: o.pref ?? (o.amount ? 'flexible' : 'specific'), reach: `+2507880003${String(ph).slice(-2)}`, amount: o.amount, qty: 1, name, contact: o.anon ? '' : `+2507880002${String(ph++).slice(-2)}`, anonymous: !!o.anon, message: o.msg ?? '', method: o.method ?? 'momo', phone: o.method === 'card' ? '' : '+250788000321' });
     at += 9e4; applyPaymentEvent(e, { eventId: `seed_${rid()}`, providerRef: x.providerRef, type: o.outcome ?? 'succeeded', reason: o.outcome && 'Not enough balance' });
     if (o.thanked) e.db.run('UPDATE contributions SET thanked_at=? WHERE token=?', iso(e), x.token);
   };
   const NOTES = { accept: '', dispatch: 'With our own driver', deliver: '' };
   const ship = (it: string, d: number, ...steps: (keyof typeof NOTES)[]) => { const o = e.db.get("SELECT o.*, t.name shop FROM orders o JOIN retailers t ON t.id=o.retailer_id WHERE item_id=? AND o.status IN ('awaiting_retailer','placed','dispatched') ORDER BY o.created_at DESC", it)!; steps.forEach((s, i) => { day(d - i, 14); fulfil(e, o.retailer_id, o.id, s, NOTES[s], `shop:${o.shop}`); }); };
   const all = ['accept', 'dispatch', 'deliver'] as const;
+
+  const goal = (r: string, kind: string, title: string, why: string, target: number, inDays: number | null, o: { private?: boolean } = {}) => addGoal(e, r, { kind, title, why, target, deadline: inDays === null ? '' : new Date(real + inDays * 864e5).toISOString().slice(0, 10), image: '', imagePos: '50 50 1', visibility: o.private ? 'private' : 'public' });
+  const move = (r: string, owner: string, m: MoveRequest) => { const g = e.db.get('SELECT * FROM registries WHERE id=?', r)!; moveMoney(e, g, m, planMove(e, g, m).stamp, owner); };
 
   // --- finished celebrations, so shops and admin have history -----------------
   day(74); const u1 = user('customer', 'Grace Mutesi', 'grace@impano.example');
@@ -94,21 +99,33 @@ export async function seedDemo(e: Env) {
   const b1 = item(g2, 'laptop', { group: true, pri: 'most', note: 'Mine has done four years and it shows.' }), b2 = item(g2, 'headphones'), b3 = item(g2, 'suitcase', { group: true });
   for (const [n, a, d, m] of [['Papa & Maman', 400000, 36, 'We are so proud of you.'], ['Aunt Rose', 150000, 34, ''], ['The study group', 130000, 31, 'You still owe us notes.'], ['Emmanuel', 100000, 29, 'Congratulations, engineer!']] as const) await give(g2, b1, n, d, { amount: a, msg: m, thanked: true });
   ship(b1, 27, ...all); await give(g2, b2, 'Solange', 25, { msg: 'For the bus to Musanze.' }); ship(b2, 24, ...all); await give(g2, b3, 'Kevin', 22, { amount: 40000 });
+  day(40); const bg = goal(g2, 'study', 'My engineering licence', 'I’ve finished the degree. Registering as an engineer means two exams and a fee, and then I can sign my own drawings.', 250000, null);
+  await give(g2, bg, 'Aunt Rose', 33, { amount: 100000, thanked: true }); await give(g2, bg, 'Yves', 30, { amount: 70000, msg: 'Build us something that lasts.' }); await give(g2, bg, 'Old classmates', 28, { amount: 80000, pref: 'specific' });
+  day(26); const bp = requestPayout(e, e.db.get('SELECT * FROM registries WHERE id=?', g2)!, bg, { amount: 250000, payee: 'Engineering examinations office', purpose: 'Two exams and registration', evidence: 'Invoice EX-1180' }); day(25); decidePayout(e, bp, 'approve', ''); day(24); decidePayout(e, bp, 'paid', 'TRANSFER-2040');
   day(24, 16); for (const s of [S.inzu, S.agaseke]) recordPayout(e, s, `TRANSFER-${s === S.inzu ? 2041 : 2042}`);
 
   // --- live registries --------------------------------------------------------
   day(26); const aline = user('customer', 'Aline Uwimana', DEMO_LOGINS.customer);
   const w = reg(aline, { slug: 'aline-and-eric', occasion: 'wedding', title: 'Aline & Eric', hosts: 'Aline & Eric', story: 'We’re getting married in Kigali and moving into our first place together. Having you with us is the real gift. If you’d like to help us fill the house as well, these are the things we’d use every day.', inDays: 39, cover: 'wedding', area: 'KG 11 Ave, Kimironko, Kigali', views: 268, shares: 23 });
   const w1 = item(w, 'fridge', { group: true, pri: 'most', note: 'The big one. Every bit helps.' }), w2 = item(w, 'washer', { group: true, pri: 'most' }), w3 = item(w, 'pots', { pri: 'most' });
-  item(w, 'armchair', { group: true, note: 'Eric has already chosen its corner.' }); const w5 = item(w, 'dinner'), w6 = item(w, 'microwave'); item(w, 'linen'); item(w, 'imigongo'); const w9 = item(w, 'glasses', { qty: 2, note: 'We’d love two sets.' }); item(w, 'basket', { pri: 'nice' }); item(w, 'lamp', { pri: 'nice' });
+  item(w, 'armchair', { group: true, note: 'Eric has already chosen its corner.' }); const w5 = item(w, 'dinner'), w6 = item(w, 'microwave'); item(w, 'linen'); item(w, 'imigongo'); const w9 = item(w, 'glasses', { qty: 2, note: 'We’d love two sets.' }); item(w, 'basket', { pri: 'nice' }); item(w, 'lamp', { pri: 'nice' }); item(w, 'laptop', { group: true, note: 'One between us, while Eric finishes his master’s.' });
+  const w12 = goal(w, 'honeymoon', 'Four nights by Lake Kivu', 'We haven’t had a holiday together yet. Four nights in Karongi, a boat out to the islands, and no wedding planning.', 600000, 45);
   ext(w, 'Cast-iron casserole, 26 cm', 74000, 'https://www.amazon.com/s?k=cast+iron+casserole+26cm', 'amazon.com', 'Any deep colour is lovely.');
   await give(w, w1, 'Uncle Théogène', 21, { amount: 200000, msg: 'May your home always have room for one more.', thanked: true }); await give(w, w3, 'Clarisse', 19, { msg: 'So you have no excuse not to invite us.', thanked: true }); ship(w3, 18, ...all);
   await give(w, w1, 'Eric’s team at work', 15, { amount: 300000, msg: 'From all nine of us. Congratulations!' }); await give(w, w5, 'Marie-Louise', 13, { msg: 'With all my love to you both.' }); ship(w5, 5, 'accept', 'dispatch');
-  await give(w, w1, 'Divine', 9, { amount: 100000 }); await give(w, w2, 'The Kagabo family', 8, { amount: 150000, msg: 'We can’t wait to dance.' }); await give(w, w9, 'Samuel', 7); ship(w9, 6, 'accept');
-  await give(w, w1, 'Someone who loves you', 4, { amount: 50000, anon: true, msg: 'Be good to each other.' }); await give(w, w2, 'Hervé', 3, { amount: 30000, method: 'airtel' }); await give(w, w6, 'Josiane & Paul', 1, { msg: 'For the nights nobody wants to cook.' });
+  await give(w, w1, 'Divine', 9, { amount: 100000, pref: 'specific' }); await give(w, w2, 'The Kagabo family', 8, { amount: 150000, msg: 'We can’t wait to dance.' }); await give(w, w9, 'Samuel', 7); ship(w9, 6, 'accept');
+  await give(w, w1, 'Someone who loves you', 4, { amount: 50000, anon: true, pref: 'specific', msg: 'Be good to each other.' }); await give(w, w2, 'Hervé', 3, { amount: 30000, method: 'airtel' }); await give(w, w6, 'Josiane & Paul', 1, { msg: 'For the nights nobody wants to cook.' });
+  await give(w, w12, 'Eric’s aunties', 11, { amount: 150000, msg: 'Send us a photo of the lake.' }); await give(w, w12, 'Solange', 6, { amount: 60000, pref: 'specific', msg: 'For one very good dinner.' });
   day(12); const m = reg(aline, { slug: 'mamas-sixtieth', occasion: 'birthday', title: 'Mama’s sixtieth', hosts: 'The Uwimana children', story: 'She doesn’t know about this yet, so please don’t mention it to her.', inDays: 61, cover: 'birthday', privacy: 'private', code: 'MAMA60', views: 19, shares: 6 });
   const m1 = item(m, 'cooker', { group: true, pri: 'most', note: 'Hers is older than Eric.' }); item(m, 'towels'); item(m, 'coffee');
   await give(m, m1, 'Aline', 11, { amount: 100000 }); await give(m, m1, 'Thierry', 10, { amount: 80000 });
+
+  day(24); const f = reg(aline, { slug: 'alines-fellowship', occasion: 'milestone', title: 'Aline’s fellowship in Accra', hosts: 'Aline', story: 'I’ve been given a place on a six-month public health fellowship. My studies are covered. Getting there isn’t, and a few of you have asked how you could help.', inDays: 74, cover: 'journey', area: 'KG 11 Ave, Kimironko, Kigali', views: 131, shares: 17 });
+  const f1 = goal(f, 'travel', 'My flight to Accra', 'A return ticket from Kigali, with one suitcase. I need to book it six weeks before I leave.', 1000000, 32), f2 = goal(f, 'home', 'A room for the first month', 'My stipend arrives at the end of the first month, so I need a room until then.', 400000, 60), f3 = item(f, 'suitcase', { group: true }); item(f, 'headphones', { note: 'For the flight, and for studying in a shared house.' });
+  for (const [n, a, d, p, m] of [['Papa', 250000, 22, 'specific', 'Go and learn everything, then come home and teach us.'], ['Uncle Théogène', 150000, 19, 'flexible', ''], ['My old ward team', 120000, 14, 'flexible', 'We’ve saved your locker.'], ['Marie-Louise', 60000, 9, 'specific', 'Window seat!'], ['Hervé', 40000, 5, 'flexible', '']] as const) await give(f, f1, n, d, { amount: a, pref: p, msg: m });
+  await give(f, f2, 'Clarisse', 8, { amount: 60000, msg: 'Get one with a window.' }); await give(f, f3, 'Josiane', 12, { amount: 30000 }); await give(f, f3, 'Samuel', 10, { amount: 25000, pref: 'specific', msg: 'A good suitcase lasts twenty years.' });
+  day(12, 15); postUpdate(e, f, f1, 'My visa came through this morning. It’s really happening.');
+  day(2, 9); move(f, aline, { from: { kind: 'item', id: f3 }, to: { kind: 'goal', id: f1 }, amount: 30000, ask: true, reason: 'My cousin is lending me her suitcase, so the ticket matters more.' });
 
   day(20); const u3 = user('customer', 'Keza Ingabire', 'keza@impano.example');
   const k = reg(u3, { slug: 'keza-turns-30', occasion: 'birthday', title: 'Keza turns 30', hosts: 'Keza', story: 'Dinner at mine, music until the neighbours complain. No presents needed, but a few of you asked.', inDays: 16, cover: 'birthday', area: 'Nyamirambo, Kigali', views: 143, shares: 11 });
@@ -124,6 +141,8 @@ export async function seedDemo(e: Env) {
   const h = reg(u5, { slug: 'the-ndahiros-new-home', occasion: 'home', title: 'The Ndahiros’ new home', hosts: 'Jean-Paul & Solange', story: 'Eleven years of renting, and now a door that’s ours. Come and see it. Bring shoes you can dance in.', inDays: 11, cover: 'home', views: 121, shares: 12 });
   const h1 = item(h, 'coffeetable', { group: true, pri: 'most' }), h2 = item(h, 'rug', { group: true }), h3 = item(h, 'lamp'); item(h, 'mirror'); item(h, 'basket', { pri: 'nice' }); item(h, 'kettle'); item(h, 'blender');
   await give(h, h1, 'Innocent', 9, { amount: 90000 }); await give(h, h1, 'Church choir', 8, { amount: 100000, msg: 'May this house be full of song.' }); await give(h, h2, 'Pacifique', 6, { amount: 60000 }); await give(h, h3, 'Alice', 2, { msg: 'Let there be light!' });
+  day(14); const h9 = goal(h, 'home', 'The van and two strong men', 'Eleven years of furniture, one day, and a very steep road.', 180000, null); await give(h, h9, 'Solange’s brothers', 9, { amount: 100000, msg: 'We offered to carry it. She said no.' }); await give(h, h9, 'Neighbours from Gikondo', 4, { amount: 80000 });
+  day(1, 9); requestPayout(e, e.db.get('SELECT * FROM registries WHERE id=?', h)!, h9, { amount: 180000, payee: 'Umusozi Movers', purpose: 'Van and two movers for one day', evidence: 'Quotation 0457' });
 
   // --- things that need someone's attention ----------------------------------
   day(9, 15); const nk = e.db.get("SELECT o.id FROM orders o WHERE o.item_id=? AND o.status<>'cancelled'", b3)!; e.db.tx(() => cancelOrder(e, nk.id, 'The graduation has passed and the gift wasn’t completed', 'owner'));

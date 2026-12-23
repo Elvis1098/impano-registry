@@ -3,7 +3,7 @@
 **[Open the working preview](https://elvis1098.github.io/impano-registry/)**
 
 A gift registry marketplace for Rwanda. People list the gifts they'd love for any occasion, share one link, and guests
-give a whole gift or part of one. Partner shops confirm and deliver; an administrator oversees money, orders and problems.
+give a whole gift or part of one. A registry can also hold personal goals, such as a flight or tuition, beside its gifts. Partner shops confirm and deliver; an administrator oversees money, orders and problems.
 
 Everything in the demonstration is invented: people, shops, products, prices and orders. Payments run in a labelled test
 environment and no money can move.
@@ -26,14 +26,14 @@ npm start          # http://localhost:4000
 | Shop | shop@impano.example | impano-demo |
 | Administrator | admin@impano.example | impano-demo |
 
-Guests need no account. Try `/r/aline-and-eric`, or the private `/r/mamas-sixtieth` with code `MAMA60`.
+Guests need no account. Try `/r/aline-and-eric`, `/r/alines-fellowship` (goals, moved money and a question waiting for a giver), or the private `/r/mamas-sixtieth` with code `MAMA60`.
 
 ## Test it
 
 ```bash
 npm run typecheck
 npm test              # money, orders, access and link-reading rules
-npm run test:e2e      # nine journeys in a real browser, phone and desktop (needs Playwright; run the build first)
+npm run test:e2e      # buying, goals and moving money in a real browser, phone and desktop (needs Playwright; run the build first)
 ```
 
 ## Where things are
@@ -41,7 +41,7 @@ npm run test:e2e      # nine journeys in a real browser, phone and desktop (need
 | Folder | What it holds |
 | --- | --- |
 | `shared/` | Brand name, occasions, categories, order statuses, RWF formatting. Rename the product in `brand.ts`. |
-| `server/services/` | The rules: `gifting` (holds, contributions, late payments), `orders` (status changes, refunds), `ledger` (double entry, payouts), `commission`, `payment-provider`, `link-meta`. |
+| `server/services/` | The rules: `gifting` (holds, contributions, late payments), `allocations` (where each franc is, moving it, consent), `goals` (targets, updates, payments), `orders` (status changes, refunds), `ledger` (double entry, payouts), `commission`, `payment-provider`, `link-meta`. |
 | `server/routes/` | One file per audience: public, owner, retailer, admin, auth. Input is checked here. |
 | `server/node/` | What only a server needs: SQLite, cookies, security headers, link fetching, WhatsApp link previews. |
 | `client/` | React screens. `ui/` is shared; `pages/` has one file per area. Owner, shop and admin code loads only when needed. |
@@ -52,20 +52,31 @@ npm run test:e2e      # nine journeys in a real browser, phone and desktop (need
 
 - A gift is held for 15 minutes while someone pays, so it can't be sold twice or overfunded.
 - **Fully funded is not bought.** A funded gift goes to the shop only when stock and a delivery address are there, and it is bought when the shop accepts.
-- Contributions pay for the gift. There is no cash withdrawal.
+- There is no cash withdrawal. Money pays a shop, pays the company or person a goal owes, or goes back to the giver.
 - The first payment fixes a group gift's price.
 - Commission (5% by default) is recorded on delivery. The most specific rate wins: shop and category, shop, category, base. An order keeps the rate it was placed at.
 - A shop isn't paid for an order with an open problem.
 - Payment events are signed and applied once, however often they arrive. A payment that arrives late counts if the gift is still free, and is queued for refund if not.
 - Gifts from other websites are reserved, never charged, tracked or commissioned.
 
+## Goals and changing plans
+
+- Every giver chooses, with nothing selected for them: **flexible** (may go to something else on the same registry) or **specific** (ask me first).
+- A contribution never changes: who gave, how much, what for and their choice. `allocations` rows say where the money is now. A move ends one row and starts another, so the history is complete.
+- Flexible money moves when the owner confirms a preview, and the giver is told. Specific money moves only after its giver says yes. No answer in 14 days means no.
+- If a gift or goal falls through, specific money is refunded. Flexible money waits up to 30 days for a new purpose and is then refunded.
+- Collecting, moving, paying shops, paying for goals and refunding are separate ledger entries. Moving money never marks anything as bought.
+- What a goal is for can't change once someone has given. A raised target or a new date is posted on the goal.
+- To use a goal's money, the owner names who should be paid. An administrator checks it, pays outside this system and records the reference.
+- Goals earn no commission today, so money moved from a gift to a goal lowers income. The admin overview shows how much.
+
 ## Going live
 
 The server refuses to start with `NODE_ENV=production` unless `DEMO_MODE=1` is set, because only the test payment provider is installed.
 
-1. **Decide who holds the money.** Pooling contributions may need a licence from the National Bank of Rwanda, or a licensed partner that holds the funds. Get legal advice before choosing a provider. The ledger works either way.
+1. **Decide who holds the money.** Pooling contributions, holding them for goals and paying third parties may need a licence from the National Bank of Rwanda, or a licensed partner that holds the funds. Get legal advice before choosing a provider. The ledger works either way.
 2. **Add a payment provider.** Implement `PaymentProvider` in `server/services/payment-provider.ts`, return it from `server/node/env.ts`, and point its webhook at `/api/webhooks/payments/<id>`. If its refunds finish later rather than at once, also handle its refund event; today a refund left in `processing` stays there.
-3. **Send messages.** Notifications appear only inside the product. `server/services/notify.ts` is the one place to add SMS, WhatsApp or email. Password reset and phone verification need this first.
+3. **Send messages.** Owners and shops see notifications inside the product. Messages to givers appear on their receipt and queue under Admin, Messages, where someone sends each by WhatsApp. `server/services/notify.ts` is the one place to automate SMS, WhatsApp or email. Password reset and phone verification need this first.
 4. **Move to shared storage.** One process with SQLite is fine for a pilot. For more, implement `Db` for PostgreSQL, keep uploads in object storage, and move rate limits out of memory.
 5. **Review** the privacy and terms drafts, data-protection registration, tax on commission, and the name "Impano" as a trademark.
 

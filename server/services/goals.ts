@@ -1,0 +1,145 @@
+/** Personal goals: money towards something a shop can't deliver. They live beside gifts but never become orders. */
+import { MAX_GOALS, MIN_GOAL_CONTRIBUTION, goalKind, rwf } from '../../shared/domain';
+import { AppError, type Env, type Row, conflict, iso, notFound, rid } from '../core/env';
+import { LIVE, carve, release, settleContribution } from './allocations';
+import { post } from './ledger';
+import { notify, notifyAdmins, tell } from './notify';
+
+export interface GoalView {
+  id: string; kind: string; title: string; why: string; target: number; deadline: string | null; image: string; imagePos: string; visibility: 'public' | 'private';
+  /** open: collecting. reached: target met. ended: deadline passed. closed: the owner stopped it. used: everything raised has been paid out. */
+  state: 'open' | 'reached' | 'ended' | 'closed' | 'used';
+  raised: number; held: number; remaining: number; spent: number; givers: number;
+}
+const n1 = (e: Env, sql: string, ...p: any[]) => e.db.get<{ n: number }>(sql, ...p)!.n;
+/** The last day counts in full, in Kigali (UTC+2). */
+export const pastDeadline = (e: Env, d: string | null) => !!d && new Date(`${d}T21:59:59Z`).getTime() < e.clock.now();
+function view(e: Env, g: Row): GoalView {
+  const raised = n1(e, `SELECT coalesce(sum(amount),0) n FROM allocations WHERE goal_id=? AND status IN ${LIVE}`, g.id), spent = n1(e, "SELECT coalesce(sum(amount),0) n FROM allocations WHERE goal_id=? AND status='spent'", g.id);
+  const held = n1(e, "SELECT coalesce(sum(amount),0) n FROM contributions WHERE goal_id=? AND status='pending'", g.id);
+  const state = spent > 0 && spent === raised ? 'used' : raised >= g.target ? 'reached' : g.status === 'closed' ? 'closed' : pastDeadline(e, g.deadline) ? 'ended' : 'open';
+  return { id: g.id, kind: g.kind, title: g.title, why: g.why, target: g.target, deadline: g.deadline, image: g.image, imagePos: g.image_pos, visibility: g.visibility, state, raised, held, remaining: Math.max(0, g.target - raised - held), spent,
+    givers: n1(e, `SELECT count(DISTINCT contribution_id) n FROM allocations WHERE goal_id=? AND status IN ${LIVE}`, g.id) };
+}
+const row = (e: Env, regId: string, id: string) => { const g = e.db.get("SELECT * FROM goals WHERE id=? AND registry_id=? AND status<>'removed'", id, regId); if (!g) throw notFound('That goal'); return g; };
+export const goalView = (e: Env, regId: string, id: string) => view(e, row(e, regId, id));
+export const listGoals = (e: Env, regId: string, all: boolean) => e.db.all(`SELECT * FROM goals WHERE registry_id=? AND status<>'removed' ${all ? '' : "AND visibility='public'"} ORDER BY created_at, rowid`, regId).map((g) => view(e, g));
+export const goalUpdates = (e: Env, id: string) => e.db.all('SELECT id, kind, body, created_at at FROM goal_updates WHERE goal_id=? ORDER BY created_at DESC, rowid DESC', id);
+/** Adds what only the owner needs: what may be spent, and requests in progress. */
+export function ownerGoals(e: Env, regId: string) {
+  return listGoals(e, regId, true).map((g) => ({ ...g, updates: goalUpdates(e, g.id), payouts: e.db.all('SELECT id,amount,payee,purpose,evidence,status,reference,note,created_at at,paid_at paidAt FROM goal_payouts WHERE goal_id=? ORDER BY created_at DESC', g.id), available: usable(e, g.id).reduce((n, a) => n + a.amount, 0) }));
+}
+
+export interface GoalInput { kind: string; title: string; why: string; target: number; deadline: string; image: string; imagePos: string; visibility: 'public' | 'private' }
+export function addGoal(e: Env, regId: string, g: GoalInput) {
+  if (n1(e, "SELECT count(*) n FROM goals WHERE registry_id=? AND status<>'removed'", regId) >= MAX_GOALS) throw conflict(`A registry can hold up to ${MAX_GOALS} goals. A shorter list is easier to give to.`);
+  if (pastDeadline(e, g.deadline || null)) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { deadline: 'Choose a date that hasn’t passed.' });
+  const id = `gl_${rid()}`;
+  e.db.run('INSERT INTO goals (id,registry_id,kind,title,why,target,deadline,image,image_pos,visibility,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', id, regId, g.kind, g.title, g.why, g.target, g.deadline || null, g.image || goalKind(g.kind).image, g.imagePos, g.visibility, iso(e));
+  return id;
+}
+/** Everyone whose money is in this goal now. */
+const people = (e: Env, id: string) => e.db.all<{ id: string }>("SELECT DISTINCT contribution_id id FROM allocations WHERE goal_id=? AND status='active'", id).map((x) => x.id);
+function announce(e: Env, g: Row, kind: 'note' | 'change', body: string) {
+  e.db.run('INSERT INTO goal_updates VALUES (?,?,?,?,?)', `gu_${rid()}`, g.id, kind, body, iso(e));
+  for (const c of people(e, g.id)) tell(e, c, kind === 'note' ? `News about ${g.title}` : `${g.title} has changed`, body);
+}
+/**
+ * Once someone has given, what a goal is for is fixed: changing the title would redirect their money without asking.
+ * A different purpose needs a new goal, and moving money to it goes through the same consent as any other move.
+ */
+export function editGoal(e: Env, regId: string, id: string, b: Partial<GoalInput> & { status?: 'active' | 'closed' }) {
+  e.db.tx(() => {
+    const g = row(e, regId, id), v = view(e, g), busy = v.raised + v.held > 0, set: Row = {};
+    if (busy && ((b.title !== undefined && b.title !== g.title) || (b.kind !== undefined && b.kind !== g.kind))) throw new AppError(422, 'fixed', 'People have already given towards this, so what it’s for can’t change. Add a new goal and move the money instead.', { title: 'Fixed, because people have already given towards it.' });
+    if (busy && b.visibility === 'private' && g.visibility === 'public') throw conflict('People have already given towards this, so it stays where they can find it.');
+    if (b.target !== undefined && b.target !== g.target) {
+      if (b.target < v.raised + v.held) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { target: `${rwf(v.raised + v.held)} has already been given.` });
+      if (v.spent) throw conflict('Some of this money has already been used, so the target is fixed.');
+      set.target = b.target; if (busy) announce(e, g, 'change', `The target changed from ${rwf(g.target)} to ${rwf(b.target)}`);
+      if (b.target > v.raised) set.reached_at = null;
+    }
+    if (b.deadline !== undefined && (b.deadline || null) !== g.deadline) {
+      if (pastDeadline(e, b.deadline || null)) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { deadline: 'Choose a date that hasn’t passed.' });
+      set.deadline = b.deadline || null; if (busy) announce(e, g, 'change', b.deadline ? `The date is now ${b.deadline.split('-').reverse().join('/')}` : 'There’s no longer a deadline');
+    }
+    for (const [k, col] of [['title', 'title'], ['kind', 'kind'], ['why', 'why'], ['visibility', 'visibility'], ['imagePos', 'image_pos'], ['status', 'status']] as const) if (b[k] !== undefined) set[col] = b[k];
+    if (b.image !== undefined) set.image = b.image || goalKind(b.kind ?? g.kind).image;
+    const k = Object.keys(set); if (k.length) e.db.run(`UPDATE goals SET ${k.map((x) => `${x}=?`).join(',')} WHERE id=?`, ...k.map((x) => set[x]), id);
+    if (set.target) goalReached(e, id);
+  });
+  return goalView(e, regId, id);
+}
+export function postUpdate(e: Env, regId: string, id: string, body: string) { e.db.tx(() => announce(e, row(e, regId, id), 'note', body)); }
+export function removeGoal(e: Env, regId: string, id: string, how: 'refund' | 'keep' | '') {
+  e.db.tx(() => {
+    const g = row(e, regId, id), v = view(e, g);
+    if (v.held) throw conflict('Someone is paying towards this right now. Try again in a few minutes.');
+    if (v.spent) throw conflict('Some of this money has been used, so the goal stays as a record. You can stop collecting instead.');
+    if (e.db.get("SELECT 1 FROM goal_payouts WHERE goal_id=? AND status IN ('requested','approved')", id)) throw conflict('A payment for this goal is being arranged. Wait for it to finish first.');
+    if (v.raised && !how) throw conflict('People have already given towards this.', 'has_money');
+    for (const a of e.db.all("SELECT * FROM allocations WHERE goal_id=? AND status='active'", id)) release(e, a, `The goal “${g.title}” was removed`, how === 'keep');
+    e.db.run("UPDATE goals SET status='removed' WHERE id=?", id);
+  });
+}
+/** Throws unless this amount can be given now. Returns the amount to charge. */
+export function checkGoalGift(e: Env, regId: string, id: string, amount?: number) {
+  const g = goalView(e, regId, id), min = Math.min(MIN_GOAL_CONTRIBUTION, g.remaining);
+  if (g.state === 'reached' || g.state === 'used') throw conflict('This goal has just been reached. Thank you all the same!', 'gone');
+  if (g.state !== 'open') throw conflict('This goal isn’t collecting any more.', 'gone');
+  if (!g.remaining) throw conflict('Another guest is paying the last part right now. If they don’t finish, it opens up again within 15 minutes.', 'held');
+  if (!amount) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { amount: 'Enter an amount.' });
+  if (amount > g.remaining) throw new AppError(422, 'too_much', `Only ${rwf(g.remaining)} is still needed.`, { amount: `Only ${rwf(g.remaining)} is still needed.` });
+  if (amount < min) throw new AppError(422, 'too_little', `The smallest contribution is ${rwf(min)}.`, { amount: `The smallest contribution is ${rwf(min)}.` });
+  return g;
+}
+/** Marks the moment a target is met and tells everyone once. Reaching it doesn't pay anybody. */
+export function goalReached(e: Env, id: string) {
+  const g = e.db.get('SELECT * FROM goals WHERE id=?', id)!, v = view(e, g); if (v.raised < g.target || g.reached_at) return;
+  e.db.run('UPDATE goals SET reached_at=? WHERE id=?', iso(e), id);
+  const owner = e.db.get('SELECT owner_id FROM registries WHERE id=?', g.registry_id)!.owner_id;
+  notify(e, owner, `${g.title}: you’ve reached it`, `${rwf(v.raised)} is there. Tell us who should be paid.`, `/me/r/${g.registry_id}?tab=goals`);
+  for (const c of people(e, id)) tell(e, c, `${g.title} has reached its target`, 'Your gift helped get it there. We’ll show you here when the money is used.');
+}
+
+// ---- using the money --------------------------------------------------------
+/** Active money in a goal that isn't already promised to a payee, restricted money first so that the flexible part stays free to move. */
+const usable = (e: Env, id: string) => e.db.all("SELECT a.* FROM allocations a JOIN contributions c ON c.id=a.contribution_id WHERE a.goal_id=? AND a.status='active' AND a.payout_id IS NULL ORDER BY c.preference DESC, c.confirmed_at, a.created_at, a.id", id);
+/**
+ * The owner names who should be paid (an airline, a school, a supplier) and what for. Money is never sent to the owner as cash:
+ * that would need a licensed provider's payout product and its identity checks, and it isn't what givers were told.
+ */
+export function requestPayout(e: Env, reg: Row, goalId: string, b: { amount: number; payee: string; purpose: string; evidence: string }) {
+  return e.db.tx(() => {
+    const g = goalView(e, reg.id, goalId), free = usable(e, goalId), most = free.reduce((n, a) => n + a.amount, 0);
+    if (g.state === 'open') throw conflict('This goal is still collecting. When it’s reached, or you stop collecting, you can use the money.');
+    if (g.held) throw conflict('Someone is paying towards this right now. Try again in a few minutes.');
+    if (b.amount > most) throw new AppError(422, 'too_much', `${rwf(most)} is available.`, { amount: `${rwf(most)} is available.` });
+    const id = `gp_${rid()}`; let left = b.amount;
+    e.db.run("INSERT INTO goal_payouts (id,goal_id,registry_id,amount,payee,purpose,evidence,status,created_at) VALUES (?,?,?,?,?,?,?,'requested',?)", id, goalId, reg.id, b.amount, b.payee, b.purpose, b.evidence, iso(e));
+    for (const a of free) { if (!left) break; const part = carve(e, a, Math.min(left, a.amount)); e.db.run('UPDATE allocations SET payout_id=? WHERE id=?', id, part.id); left -= part.amount; }
+    notifyAdmins(e, `Payment to arrange: ${rwf(b.amount)}`, `${b.payee}, for ${g.title}`, '/admin/goal-payments');
+    return id;
+  });
+}
+export function decidePayout(e: Env, id: string, step: 'approve' | 'decline' | 'paid', text: string) {
+  return e.db.tx(() => {
+    const p = e.db.get('SELECT p.*, g.title, r.owner_id FROM goal_payouts p JOIN goals g ON g.id=p.goal_id JOIN registries r ON r.id=p.registry_id WHERE p.id=?', id); if (!p) throw notFound('That payment');
+    const href = `/me/r/${p.registry_id}?tab=goals`, need = (...s: string[]) => { if (!s.includes(p.status)) throw conflict('This payment has already moved on. Refresh to see where it is.'); };
+    if (step === 'approve') { need('requested'); e.db.run("UPDATE goal_payouts SET status='approved', decided_at=? WHERE id=?", iso(e), id); notify(e, p.owner_id, `Payment to ${p.payee} approved`, `${rwf(p.amount)} for ${p.title}`, href); }
+    if (step === 'decline') {
+      need('requested', 'approved'); if (!text) throw conflict('Give a reason. The registry owner will see it.');
+      e.db.run("UPDATE goal_payouts SET status='declined', note=?, decided_at=? WHERE id=?", text, iso(e), id); e.db.run('UPDATE allocations SET payout_id=NULL WHERE payout_id=?', id); notify(e, p.owner_id, `Payment to ${p.payee} wasn’t approved`, text, href);
+    }
+    if (step === 'paid') {
+      need('approved'); if (!text) throw conflict('Enter the transfer reference.');
+      e.db.run("UPDATE goal_payouts SET status='paid', reference=?, paid_at=? WHERE id=?", text, iso(e), id);
+      post(e, id, [{ account: 'goal_funds', debit: p.amount }, { account: 'provider', credit: p.amount }]);
+      const parts = e.db.all("SELECT * FROM allocations WHERE payout_id=? AND status='active'", id); e.db.run("UPDATE allocations SET status='spent', ended_at=? WHERE payout_id=? AND status='active'", iso(e), id);
+      e.db.run('INSERT INTO goal_updates VALUES (?,?,?,?,?)', `gu_${rid()}`, p.goal_id, 'change', `${rwf(p.amount)} was paid to ${p.payee}`, iso(e));
+      for (const c of new Set(parts.map((a) => a.contribution_id as string))) { settleContribution(e, c); tell(e, c, `Your gift has been used for ${p.title}`, `${p.payee} was paid for ${p.purpose}.`); }
+      notify(e, p.owner_id, `${p.payee} has been paid`, `${rwf(p.amount)} for ${p.title}. Now’s a good time to say thank you.`, `/me/r/${p.registry_id}?tab=thanks`);
+    }
+    return p;
+  });
+}

@@ -2,7 +2,7 @@
 import { AlertCircle, ArrowRight, Check, Copy, ImagePlus, Info, Link2, Loader2, Minus, Plus, X } from 'lucide-react';
 import { type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes, cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { ORDER_STATUS, type OrderStatus, num, rwf } from '../../shared/domain';
+import { CENTRE, ORDER_STATUS, type OrderStatus, num, rwf } from '../../shared/domain';
 import { type ApiError, api, host, useAction } from '../lib/api';
 import { copy, shrink, whatsapp } from '../lib/share';
 
@@ -14,11 +14,13 @@ export function Button({ kind = 'primary', busy, className = '', children, ...p 
 export function Mark({ size = 28 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden><path fill="currentColor" d="M16 1.500c.7 4 3 7 5.800 9.300 2 1.600 3.200 3.200 3.700 5H6.500c.5-1.800 1.700-3.400 3.700-5C13 8.500 15.300 5.500 16 1.500zM6 17.800h20c.7 5.300-2.600 11.500-6.300 12.200h-7.400C8.600 29.300 5.300 23.100 6 17.800z" /><path fill="none" stroke="var(--mark-cut,var(--paper))" strokeWidth="1.700" d="m6.300 24.600 3.300-3.700 3.200 3.700 3.200-3.700 3.200 3.700 3.200-3.700 3.300 3.700" /></svg>;
 }
+/** Turns a saved "x y zoom" into styles. Position and zoom share an origin, so the chosen point stays put at any size. */
+export const framed = (pos?: string) => { if (!pos || pos === CENTRE) return undefined; const [x, y, z] = pos.split(' '); return { objectPosition: `${x}% ${y}%`, transform: z === '1' ? undefined : `scale(${z})`, transformOrigin: `${x}% ${y}%` }; };
 /** Product or cover picture. Gifts without one get the basket instead of a broken frame. */
-export function Pic({ src, alt = '', className = '', eager }: { src: string; alt?: string; className?: string; eager?: boolean }) {
+export function Pic({ src, alt = '', className = '', eager, pos }: { src: string; alt?: string; className?: string; eager?: boolean; pos?: string }) {
   const [bad, setBad] = useState(false); useEffect(() => setBad(false), [src]);
   if (!src || bad) return <span className={`pic pic-none ${className}`} role={alt ? 'img' : undefined} aria-label={alt || undefined}><Mark size={56} /></span>;
-  return <img className={`pic ${className}`} src={src.startsWith('/') ? host.asset(src) : src} alt={alt} loading={eager ? 'eager' : 'lazy'} fetchPriority={eager ? 'high' : 'auto'} referrerPolicy="no-referrer" onError={() => setBad(true)} />;
+  return <img className={`pic ${className}`} src={src.startsWith('/') ? host.asset(src) : src} alt={alt} style={framed(pos)} loading={eager ? 'eager' : 'lazy'} fetchPriority={eager ? 'high' : 'auto'} referrerPolicy="no-referrer" onError={() => setBad(true)} />;
 }
 /** Funding progress, drawn as a woven band. */
 export function Weave({ value, total, held = 0, label, tall }: { value: number; total: number; held?: number; label?: string; tall?: boolean }) {
@@ -30,8 +32,8 @@ export function Raised({ raised, total, held = 0, tall }: { raised: number; tota
   return <div className="raised"><Weave value={raised} total={total} held={held} tall={tall} />
     <p><b><strong>{rwf(raised)}</strong> raised</b><span>{raised >= total ? 'Fully funded' : <>{rwf(total - raised)} to go</>}</span></p></div>;
 }
-const TONE: Record<string, string> = { delivered: 'good', placed: 'good', dispatched: 'good', active: 'good', succeeded: 'good', confirmed: 'good', resolved: 'good', cancelled: 'bad', refunded: 'mute', failed: 'bad', suspended: 'bad', blocked: 'bad', refund_due: 'warn', requested: 'warn', pending: 'warn', open: 'warn', awaiting_retailer: 'warn', fully_funded: 'warn', hidden: 'mute', closed: 'mute', expired: 'mute', gift_selected: 'mute' };
-const WORDS: Record<string, string> = { refund_due: 'Refund due', succeeded: 'Paid', requested: 'To process', initiated: 'Started' };
+const TONE: Record<string, string> = { delivered: 'good', placed: 'good', dispatched: 'good', active: 'good', succeeded: 'good', confirmed: 'good', resolved: 'good', cancelled: 'bad', refunded: 'mute', failed: 'bad', suspended: 'bad', blocked: 'bad', refund_due: 'warn', reached: 'good', used: 'good', ended: 'warn', paid: 'good', approved: 'warn', declined: 'bad', asking: 'warn', done: 'good', withdrawn: 'mute', waiting: 'warn', sent: 'good', agreed: 'good', requested: 'warn', pending: 'warn', open: 'warn', awaiting_retailer: 'warn', fully_funded: 'warn', hidden: 'mute', closed: 'mute', expired: 'mute', gift_selected: 'mute' };
+const WORDS: Record<string, string> = { reached: 'Target reached', ended: 'Deadline passed', used: 'Used', asking: 'Waiting for answers', refund_due: 'Refund due', succeeded: 'Paid', requested: 'To process', initiated: 'Started' };
 export function Status({ s, children }: { s: string; children?: ReactNode }) {
   return <span className={`status t-${TONE[s] ?? 'mute'}`}><i aria-hidden />{children ?? ORDER_STATUS[s as OrderStatus]?.label ?? WORDS[s] ?? s[0]!.toUpperCase() + s.slice(1).replace(/_/g, ' ')}</span>;
 }
@@ -70,8 +72,9 @@ export function Stepper({ value, onValue, min = 1, max = 50, label = 'Quantity',
 export function Toggle({ checked, onChange, label, hint, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: ReactNode; hint?: ReactNode; disabled?: boolean }) {
   return <label className={`toggle ${disabled ? 'is-off' : ''}`}><input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} /><i aria-hidden /><span>{label}{hint && <small>{hint}</small>}</span></label>;
 }
-export function Choice<T extends string>({ name, value, onValue, options }: { name: string; value: T; onValue: (v: T) => void; options: { id: T; label: ReactNode; hint?: ReactNode }[] }) {
-  return <div className="choices" role="radiogroup" aria-label={name}>{options.map((o) => <label key={o.id} className={o.id === value ? 'is-on' : ''}><input type="radio" name={name} checked={o.id === value} onChange={() => onValue(o.id)} /><i aria-hidden /><span><strong>{o.label}</strong>{o.hint && <small>{o.hint}</small>}</span></label>)}</div>;
+export function Choice<T extends string>({ name, value, onValue, options, error }: { name: string; value: T | ''; onValue: (v: T) => void; error?: string; options: { id: T; label: ReactNode; hint?: ReactNode }[] }) {
+  const id = useId();
+  return <><div className={`choices ${error ? 'has-error' : ''}`} role="radiogroup" aria-label={name} aria-describedby={error && id}>{options.map((o) => <label key={o.id} className={o.id === value ? 'is-on' : ''}><input type="radio" name={name} checked={o.id === value} aria-invalid={!!error || undefined} onChange={() => onValue(o.id)} /><i aria-hidden /><span><strong>{o.label}</strong>{o.hint && <small>{o.hint}</small>}</span></label>)}</div>{error && <p className="err" id={id} role="alert">{error}</p>}</>;
 }
 export function Tabs<T extends string>({ value, onValue, tabs, label }: { value: T; onValue: (v: T) => void; tabs: { id: T; label: string; count?: number }[]; label: string }) {
   const bar = useRef<HTMLElement>(null); useEffect(() => { const a = bar.current?.querySelector<HTMLElement>('[aria-current]'); if (a) bar.current!.scrollLeft = a.offsetLeft - 60; }, [value]);
@@ -88,7 +91,7 @@ export function PhotoInput({ value, onValue, endpoint, label = 'Add a photo' }: 
 /** A native dialog: centred on desktop, a bottom sheet on phones. Focus and Escape come from the browser. */
 export function Sheet({ title, onClose, children, wide, foot }: { title: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean; foot?: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null), id = useId();
-  useEffect(() => { const d = ref.current!; if (!d.open) d.showModal(); document.documentElement.classList.add('is-locked'); return () => { document.documentElement.classList.remove('is-locked'); d.close(); }; }, []);
+  useEffect(() => { const d = ref.current!; if (!d.open) d.showModal(); document.documentElement.classList.add('is-locked'); return () => { d.close(); if (!document.querySelector('dialog[open]')) document.documentElement.classList.remove('is-locked'); }; }, []);
   return <dialog ref={ref} className={`sheet ${wide ? 'is-wide' : ''}`} aria-labelledby={id} onCancel={(e) => { e.preventDefault(); onClose(); }} onMouseDown={(e) => { if (e.target === ref.current) onClose(); }}>
     <div className="sheet-in"><header><h2 id={id}>{title}</h2><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><X size={20} /></button></header><div className="sheet-body">{children}</div>{foot && <footer>{foot}</footer>}</div></dialog>;
 }

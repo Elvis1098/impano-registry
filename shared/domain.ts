@@ -6,6 +6,7 @@ export const OCCASIONS = [
   { id: 'home', label: 'Housewarming', plural: 'Housewarmings', cover: 'home', prompt: 'Our first home in Kacyiru' },
   { id: 'graduation', label: 'Graduation', plural: 'Graduations', cover: 'graduation', prompt: 'Patrick’s graduation' },
   { id: 'anniversary', label: 'Anniversary', plural: 'Anniversaries', cover: 'wedding', prompt: 'Ten years together' },
+  { id: 'milestone', label: 'Personal milestone', plural: 'Personal milestones', cover: 'journey', prompt: 'Keza’s fellowship year' },
   { id: 'festive', label: 'Christmas & holidays', plural: 'Christmas & holidays', cover: 'festive', prompt: 'Christmas with the Mugishas' },
   { id: 'wishlist', label: 'Personal wishlist', plural: 'Wishlists', cover: 'shelf', prompt: 'Things I’m wishing for' },
   { id: 'other', label: 'Something else', plural: 'Other occasions', cover: 'hero', prompt: 'Give it a name' },
@@ -36,6 +37,28 @@ export const PRIVACY = [
   { id: 'private', label: 'Private', hint: 'Guests need the link and a short code you give them.' },
 ] as const;
 
+/** A goal is money towards something a shop can't deliver. Each kind has its own picture, example and typical payee. */
+export const GOAL_KINDS = [
+  { id: 'travel', label: 'Travel', image: '/img/s/journey.jpg', title: 'My flight to the fellowship in Accra', why: 'I’ve been accepted. The programme covers my stay, but not getting there.', payee: 'Airline or travel agency' },
+  { id: 'study', label: 'Education', image: '/img/s/study.jpg', title: 'My final year of tuition', why: 'One more year and I qualify as a nurse.', payee: 'School or university' },
+  { id: 'business', label: 'Starting a business', image: '/img/s/business.jpg', title: 'Sewing machines for my tailoring shop', why: 'I have the space and my first customers. Now I need the machines.', payee: 'Supplier or landlord' },
+  { id: 'home', label: 'Moving home', image: '/img/s/moving.jpg', title: 'Our move to Musanze', why: 'A new job, a new town and a van to hire.', payee: 'Mover or landlord' },
+  { id: 'honeymoon', label: 'Honeymoon', image: '/img/s/honeymoon.jpg', title: 'Four nights by Lake Kivu', why: 'Our first proper holiday together.', payee: 'Hotel or travel agency' },
+  { id: 'celebration', label: 'Celebration', image: '/img/s/birthday.jpg', title: 'A graduation lunch for the family', why: 'They all helped me get here, and I’d like to feed them.', payee: 'Venue or caterer' },
+  { id: 'other', label: 'Something else', image: '/img/s/hero.jpg', title: 'Give it a name', why: 'Tell people what it would mean to you.', payee: 'Who should be paid' },
+] as const;
+export const goalKind = (id: string) => GOAL_KINDS.find((g) => g.id === id) ?? GOAL_KINDS[GOAL_KINDS.length - 1]!;
+export const GOAL_VISIBILITY = [
+  { id: 'public', label: 'On my registry', hint: 'Everyone who can open your registry sees it.' },
+  { id: 'private', label: 'Only people I send it to', hint: 'It stays off your registry. You share its own link.' },
+] as const;
+/** What a giver allows if plans change. Chosen by them, never assumed: see services/allocations.ts. */
+export type Preference = 'flexible' | 'specific';
+/** Our own pictures, offered to anyone who has no photo to hand. */
+export const PICTURES = ['wedding', 'birthday', 'baby', 'home', 'graduation', 'festive', 'journey', 'study', 'business', 'moving', 'honeymoon', 'shelf', 'hero'].map((n) => `/img/s/${n}.jpg`);
+/** Where a photo is centred, in percent, and how far it is zoomed: "x y zoom". */
+export const CENTRE = '50 50 1';
+
 /** Order lifecycle. Transitions are enforced in services/orders.ts. */
 export const ORDER_STATUS = {
   gift_selected: { label: 'Gift selected', guest: 'Payment started' },
@@ -45,7 +68,7 @@ export const ORDER_STATUS = {
   placed: { label: 'Order placed', guest: 'Order confirmed by the shop' },
   dispatched: { label: 'Dispatched', guest: 'On its way' },
   delivered: { label: 'Delivered', guest: 'Delivered' },
-  cancelled: { label: 'Cancelled', guest: 'Cancelled, refund due' },
+  cancelled: { label: 'Cancelled', guest: 'Cancelled' },
   refunded: { label: 'Refunded', guest: 'Refunded' },
 } as const;
 export type OrderStatus = keyof typeof ORDER_STATUS;
@@ -57,6 +80,13 @@ export const PAY_METHODS = [
 ] as const;
 
 export const MIN_CONTRIBUTION = 2000;
+/** Goals take small amounts too, down to what is sensible for a mobile money payment. */
+export const MIN_GOAL_CONTRIBUTION = 500;
+export const MAX_GOALS = 10;
+/** How long someone has to answer before we treat silence as "no". */
+export const CONSENT_DAYS = 14;
+/** How long flexible money may wait without a purpose before it is refunded. */
+export const WAITING_DAYS = 30;
 export const HOLD_MINUTES = 15;
 export const DEFAULT_COMMISSION_BPS = 500;
 

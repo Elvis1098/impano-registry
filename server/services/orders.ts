@@ -1,6 +1,7 @@
 /** The order state machine. Every status change goes through setStatus so history is complete. */
 import { ORDER_STATUS, type OrderStatus, commissionOn, rwf } from '../../shared/domain';
 import { type Env, type Row, conflict, iso, notFound, rid } from '../core/env';
+import { LIVE, release, settleContribution } from './allocations';
 import { rateFor } from './commission';
 import { post } from './ledger';
 import { notify, notifyAdmins, notifyRetailer } from './notify';
@@ -8,7 +9,8 @@ import { notify, notifyAdmins, notifyRetailer } from './notify';
 const NEXT: Record<OrderStatus, OrderStatus[]> = {
   gift_selected: ['awaiting_contributions', 'fully_funded', 'cancelled'],
   awaiting_contributions: ['fully_funded', 'cancelled'],
-  fully_funded: ['awaiting_retailer', 'cancelled'],
+  // Back to collecting when the owner moves some of the money elsewhere before the shop has the order.
+  fully_funded: ['awaiting_retailer', 'awaiting_contributions', 'cancelled'],
   awaiting_retailer: ['placed', 'cancelled'],
   placed: ['dispatched', 'cancelled'],
   dispatched: ['delivered', 'cancelled'],
@@ -29,7 +31,7 @@ export function setStatus(e: Env, o: Row, status: OrderStatus, actor: string, no
   o.status = status;
 }
 export const confirmedTotal = (e: Env, orderId: string) =>
-  e.db.get<{ s: number }>("SELECT coalesce(sum(amount),0) s FROM contributions WHERE order_id=? AND status='confirmed'", orderId)!.s;
+  e.db.get<{ s: number }>(`SELECT coalesce(sum(amount),0) s FROM allocations WHERE order_id=? AND status IN ${LIVE}`, orderId)!.s;
 
 /** Called after money arrives. Being funded is not the same as being bought: stock and address come next. */
 export function advance(e: Env, orderId: string) {
@@ -76,6 +78,7 @@ export function fulfil(e: Env, retailerId: string, orderId: string, action: 'acc
     if (action === 'dispatch') { setStatus(e, o, 'dispatched', actor, note); notify(e, r.owner_id, `${name} is on its way`, note, href); }
     if (action === 'deliver') {
       setStatus(e, o, 'delivered', actor, note);
+      e.db.run("UPDATE allocations SET status='spent', ended_at=? WHERE order_id=? AND status='active'", iso(e), o.id);
       const c = commissionOn(o.total, o.commission_bps);
       post(e, o.id, [{ account: 'gift_funds', debit: o.total }, { account: `retailer:${o.retailer_id}`, credit: o.total - c }, { account: 'commission', credit: c }]);
       e.db.run('INSERT INTO commission_records VALUES (?,?,?,?,?,?,?,?)', `cm_${rid()}`, o.id, o.retailer_id, o.total, o.commission_bps, c, null, iso(e));
@@ -83,33 +86,32 @@ export function fulfil(e: Env, retailerId: string, orderId: string, action: 'acc
     }
     if (action === 'decline') {
       if (o.status !== 'awaiting_retailer') throw conflict('Only orders you haven’t confirmed yet can be declined.');
-      cancelOrder(e, o.id, note || 'The shop could not supply this item', actor);
+      cancelOrder(e, o.id, note || 'The shop could not supply this item', actor, true);
       notifyAdmins(e, `${o.number} was declined`, note, '/admin/orders');
     }
   });
 }
-/** Cancels at any stage before payout and queues a refund for each person who paid. Call inside a transaction. */
-export function cancelOrder(e: Env, orderId: string, reason: string, actor: string) {
+/**
+ * Cancels at any stage before the shop is paid. Everyone is refunded, except that with `keepFlexible` the people who allowed it
+ * have their money set aside for the owner to use on something else here. Call inside a transaction.
+ */
+export function cancelOrder(e: Env, orderId: string, reason: string, actor: string, keepFlexible = false) {
   const o = getOrder(e, orderId);
   if (o.status === 'delivered') {
     const c = e.db.get('SELECT * FROM commission_records WHERE order_id=?', o.id)!;
     if (c.payout_id) throw conflict('The shop has already been paid for this order. Recover the money from them before refunding.');
     post(e, o.id, [{ account: `retailer:${o.retailer_id}`, debit: c.base - c.amount }, { account: 'commission', debit: c.amount }, { account: 'gift_funds', credit: c.base }]);
     e.db.run('DELETE FROM commission_records WHERE id=?', c.id);
+    e.db.run("UPDATE allocations SET status='active', ended_at=NULL WHERE order_id=? AND status='spent'", o.id);
   } else if (o.stock_taken) e.db.run('UPDATE products SET stock=stock+? WHERE id=?', o.qty, o.product_id);
   e.db.run('UPDATE orders SET stock_taken=0, note=? WHERE id=?', reason, o.id);
   setStatus(e, o, 'cancelled', actor, reason);
-  const paid = e.db.all("SELECT * FROM contributions WHERE order_id=? AND status='confirmed'", o.id);
-  for (const c of paid) requestRefund(e, c, reason);
+  const paid = e.db.all("SELECT * FROM allocations WHERE order_id=? AND status='active'", o.id), out = { refund: 0, waiting: 0 };
+  for (const a of paid) out[release(e, a, reason, keepFlexible)] += a.amount;
   if (paid.length) {
     const r = e.db.get('SELECT owner_id FROM registries WHERE id=?', o.registry_id)!;
-    notify(e, r.owner_id, 'A gift order was cancelled', `${reason}. Everyone who paid is being refunded.`, `/me/r/${o.registry_id}`);
+    notify(e, r.owner_id, 'A gift order was cancelled', [`${reason}.`, out.refund && `${rwf(out.refund)} is being refunded.`, out.waiting && `${rwf(out.waiting)} can go towards something else on your registry.`].filter(Boolean).join(' '), `/me/r/${o.registry_id}${out.waiting ? '?tab=money' : ''}`);
   }
-}
-export function requestRefund(e: Env, c: Row, reason: string) {
-  const p = e.db.get("SELECT * FROM payments WHERE contribution_id=? AND status='succeeded'", c.id)!;
-  e.db.run("UPDATE contributions SET status='refund_due' WHERE id=?", c.id);
-  e.db.run('INSERT INTO refunds VALUES (?,?,?,?,?,?,?,?,?)', `rf_${rid()}`, p.id, c.id, c.order_id, c.amount, reason, 'requested', iso(e), null);
 }
 export async function processRefund(e: Env, id: string) {
   const claimed = e.db.run("UPDATE refunds SET status='processing' WHERE id=? AND status IN ('requested','failed')", id);
@@ -120,8 +122,10 @@ export async function processRefund(e: Env, id: string) {
   e.db.tx(() => {
     e.db.run('UPDATE refunds SET status=?, completed_at=? WHERE id=?', status, status === 'succeeded' ? iso(e) : null, id);
     if (status !== 'succeeded') return;
-    e.db.run("UPDATE contributions SET status='refunded' WHERE id=?", f.contribution_id);
-    post(e, id, [{ account: 'gift_funds', debit: f.amount }, { account: 'provider', credit: f.amount }]);
+    e.db.run("UPDATE allocations SET status='refunded', ended_at=? WHERE id=?", iso(e), f.allocation_id);
+    settleContribution(e, f.contribution_id);
+    post(e, id, [{ account: 'refunds_due', debit: f.amount }, { account: 'provider', credit: f.amount }]);
+    if (!f.order_id) return;
     const o = getOrder(e, f.order_id);
     const open = e.db.get<{ n: number }>("SELECT count(*) n FROM refunds WHERE order_id=? AND status<>'succeeded'", o.id)!.n;
     if (o.status === 'cancelled' && !open) setStatus(e, o, 'refunded', 'system', 'Everyone has been refunded');

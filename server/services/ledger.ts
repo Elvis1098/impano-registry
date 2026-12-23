@@ -1,10 +1,14 @@
 /**
  * Double-entry record of every franc. Accounts:
  *   provider            asset      money the payment provider is holding or has settled
- *   gift_funds          liability  contributions received for gifts not yet delivered
+ *   gift_funds          liability  contributions now allocated to gifts not yet delivered
+ *   goal_funds          liability  contributions now allocated to goals and not yet paid to anyone
+ *   waiting_funds       liability  flexible money whose gift or goal fell through
+ *   refunds_due         liability  refunds decided but not yet sent
  *   retailer:<id>       liability  owed to a retailer for delivered orders
  *   commission          income
- * Whether Impano may itself hold gift_funds is a licensing question; the ledger works the same if a
+ * Collecting, allocating, spending and refunding are separate transactions, so moving money between a gift and a goal never looks like
+ * buying either. Whether Impano may itself hold these funds is a licensing question; the ledger works the same if a
  * licensed partner holds them and Impano only instructs movements.
  */
 import { type Env, conflict, iso, rid } from '../core/env';
@@ -26,12 +30,16 @@ export function reconcile(e: Env) {
   const collected = e.db.get<{ s: number }>("SELECT coalesce(sum(amount),0) s FROM payments WHERE status='succeeded'")!.s;
   const refunded = e.db.get<{ s: number }>("SELECT coalesce(sum(amount),0) s FROM refunds WHERE status='succeeded'")!.s;
   const paidOut = e.db.get<{ s: number }>('SELECT coalesce(sum(amount),0) s FROM payouts')!.s;
+  const paidForGoals = e.db.get<{ s: number }>("SELECT coalesce(sum(amount),0) s FROM goal_payouts WHERE status='paid'")!.s;
+  const at = (kind: string) => e.db.get<{ s: number }>("SELECT coalesce(sum(amount),0) s FROM allocations WHERE kind=? AND status='active'", kind)!.s;
+  const due = e.db.get<{ s: number }>("SELECT coalesce(sum(amount),0) s FROM refunds WHERE status<>'succeeded'")!.s;
   const owed = e.db.get<{ s: number }>("SELECT coalesce(sum(credit)-sum(debit),0) s FROM ledger_entries WHERE account LIKE 'retailer:%'")!.s;
-  const provider = balance(e, 'provider');
+  const provider = balance(e, 'provider'), giftFunds = balance(e, 'gift_funds'), goalFunds = balance(e, 'goal_funds'), waitingFunds = balance(e, 'waiting_funds'), refundsDue = balance(e, 'refunds_due'), expected = collected - refunded - paidOut - paidForGoals;
   return {
-    provider, giftFunds: balance(e, 'gift_funds'), retailersOwed: owed, commission: balance(e, 'commission'),
-    collected, refunded, paidOut, expected: collected - refunded - paidOut,
-    balanced: t.d === t.c && provider === collected - refunded - paidOut,
+    provider, giftFunds, goalFunds, waitingFunds, refundsDue, retailersOwed: owed, commission: balance(e, 'commission'),
+    collected, refunded, paidOut, paidForGoals, expected,
+    // The ledger must agree with itself, with the provider, and with where every contribution is recorded as being.
+    balanced: t.d === t.c && provider === expected && giftFunds === at('item') && goalFunds === at('goal') && waitingFunds === at('waiting') && refundsDue === due,
   };
 }
 /** Pays a retailer everything owed for delivered orders with no open dispute. */

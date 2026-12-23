@@ -1,16 +1,19 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { OCCASIONS, occasion } from '../../shared/domain';
+import { CENTRE, GOAL_KINDS, OCCASIONS, occasion } from '../../shared/domain';
 import { AppError, type Env, type Row, conflict, iso, notFound, rid } from '../core/env';
-import { type Vars, body, limit, me, phoneOpt, text } from '../core/http';
+import { type C, type Vars, body, limit, me, phoneOpt, text } from '../core/http';
 import { okImage, saveUpload } from '../services/images';
 import { getItem, listItems } from '../services/gifting';
+import { type MoveRequest, moneyMap, moveMoney, planMove, showPlan, withdraw } from '../services/allocations';
+import { addGoal, editGoal, goalUpdates, ownerGoals, postUpdate, removeGoal, requestPayout } from '../services/goals';
 import { givers, owned, ownerView, uniqueSlug } from '../services/registries';
 import { cancelOrder, retryHeld } from '../services/orders';
 
 const date = z.string().refine((s) => s === '' || (/^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(+new Date(s))), 'Enter a valid date.');
 const image = z.string().max(3_600_000).refine(okImage, 'That image can’t be used.');
 const url = z.string().trim().max(2000).refine((s) => { try { return ['http:', 'https:'].includes(new URL(s).protocol); } catch { return false; } }, 'Paste a full link starting with https://');
+const position = z.string().regex(/^(\d{1,3}(\.\d+)?) (\d{1,3}(\.\d+)?) [1-3](\.\d+)?$/, 'That position can’t be used.').default(CENTRE);
 const priority = z.enum(['most', 'love', 'nice']);
 const money = z.number({ error: 'Enter a price in RWF.' }).int('Use whole francs.').min(500, 'Enter a price of at least 500 RWF.').max(500_000_000, 'That price is too high.');
 const itemIn = z.discriminatedUnion('source', [
@@ -19,8 +22,15 @@ const itemIn = z.discriminatedUnion('source', [
 ]);
 const details = z.object({
   occasion: z.enum(OCCASIONS.map((o) => o.id) as [string, ...string[]]), title: text(80, 'Give your registry a title.'), hosts: text(80, 'Tell guests who it’s for.'), story: text(1200).default(''),
-  eventDate: date.default(''), cover: image.default(''), privacy: z.enum(['public', 'unlisted', 'private']).default('unlisted'),
+  eventDate: date.default(''), cover: image.default(''), coverPos: position, privacy: z.enum(['public', 'unlisted', 'private']).default('unlisted'),
 });
+const target = z.number({ error: 'Enter an amount in RWF.' }).int('Use whole francs.').min(5000, 'Enter at least 5,000 RWF.').max(500_000_000, 'That amount is too high.');
+const goalIn = z.object({
+  kind: z.enum(GOAL_KINDS.map((k) => k.id) as [string, ...string[]], { error: 'Choose what kind of goal it is.' }), title: text(80, 'Say what you’re raising money for.'), why: text(1200).default(''), target,
+  deadline: date.default(''), image: image.default(''), imagePos: position, visibility: z.enum(['public', 'private']).default('public'),
+});
+const spot = z.object({ kind: z.enum(['item', 'goal', 'waiting']), id: z.string().max(40) });
+const move = z.object({ from: spot, to: spot, amount: z.number({ error: 'Enter an amount.' }).int('Use whole francs.').min(0), ask: z.boolean().default(false), reason: text(200).default('') });
 export const GROUP_DEFAULT_FROM = 100_000;
 
 export function ownerRoutes(e: Env) {
@@ -43,17 +53,18 @@ export function ownerRoutes(e: Env) {
   const code = () => rid(6).toUpperCase();
   r.get('/registries', (c) => c.json(e.db.all('SELECT * FROM registries WHERE owner_id=? ORDER BY created_at DESC', me(c).id).map((x) => ownerView(e, x))));
   r.post('/registries', limit(e, 'create', 20, 60_000), async (c) => {
-    const b = await body(c, details.extend({ items: z.array(itemIn).max(100).default([]) })), id = `rg_${rid()}`;
+    const b = await body(c, details.extend({ items: z.array(itemIn).max(100).default([]), goals: z.array(goalIn).max(10).default([]) })), id = `rg_${rid()}`;
     const row = e.db.tx(() => {
-      e.db.run('INSERT INTO registries (id,slug,owner_id,occasion,title,hosts,story,event_date,cover,privacy,access_code,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-        id, uniqueSlug(e, b.title), me(c).id, b.occasion, b.title, b.hosts, b.story, b.eventDate || null, b.cover || `/img/s/${occasion(b.occasion).cover}.jpg`, b.privacy, b.privacy === 'private' ? code() : null, iso(e));
+      e.db.run('INSERT INTO registries (id,slug,owner_id,occasion,title,hosts,story,event_date,cover,cover_pos,privacy,access_code,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        id, uniqueSlug(e, b.title), me(c).id, b.occasion, b.title, b.hosts, b.story, b.eventDate || null, b.cover || `/img/s/${occasion(b.occasion).cover}.jpg`, b.cover ? b.coverPos : CENTRE, b.privacy, b.privacy === 'private' ? code() : null, iso(e));
       for (const i of b.items) addItem(id, i);
+      for (const g of b.goals) addGoal(e, id, g);
       return owned(e, me(c).id, id);
     });
     return c.json(ownerView(e, row), 201);
   });
-  r.get('/registries/:id', (c) => { const g = owned(e, me(c).id, c.req.param('id')); return c.json({ ...ownerView(e, g), items: listItems(e, g.id), givers: givers(e, g.id), orders: orders(g.id) }); });
-  const orders = (regId: string) => e.db.all("SELECT o.id,o.number,o.item_id itemId,o.status,o.hold_reason holdReason,o.total,o.qty,o.note,i.name item,i.image,t.name seller,t.phone sellerPhone,o.updated_at at FROM orders o JOIN registry_items i ON i.id=o.item_id JOIN retailers t ON t.id=o.retailer_id WHERE o.registry_id=? AND o.status NOT IN ('gift_selected') AND EXISTS (SELECT 1 FROM contributions c WHERE c.order_id=o.id AND c.status IN ('confirmed','refund_due','refunded')) ORDER BY o.created_at DESC", regId)
+  r.get('/registries/:id', (c) => { const g = owned(e, me(c).id, c.req.param('id')); return c.json({ ...ownerView(e, g), items: listItems(e, g.id), goals: ownerGoals(e, g.id), givers: givers(e, g.id), orders: orders(g.id) }); });
+  const orders = (regId: string) => e.db.all("SELECT o.id,o.number,o.item_id itemId,o.status,o.hold_reason holdReason,o.total,o.qty,o.note,i.name item,i.image,t.name seller,t.phone sellerPhone,o.updated_at at FROM orders o JOIN registry_items i ON i.id=o.item_id JOIN retailers t ON t.id=o.retailer_id WHERE o.registry_id=? AND o.status NOT IN ('gift_selected') AND EXISTS (SELECT 1 FROM allocations a WHERE a.order_id=o.id AND a.status<>'moved' AND a.status<>'split') ORDER BY o.created_at DESC", regId)
     .map((o) => ({ ...o, events: e.db.all('SELECT status,note,created_at at FROM order_events WHERE order_id=? ORDER BY created_at, rowid', o.id) }));
   r.patch('/registries/:id', async (c) => {
     const g = owned(e, me(c).id, c.req.param('id'));
@@ -63,10 +74,13 @@ export function ownerRoutes(e: Env) {
     // zod fills defaults for absent keys, so only apply what was actually sent.
     const sent = new Set(Object.keys(await c.req.json()));
     const set: Row = {};
-    const map: Record<string, string> = { occasion: 'occasion', title: 'title', hosts: 'hosts', story: 'story', cover: 'cover', privacy: 'privacy', status: 'status', shortfall: 'shortfall' };
+    const map: Record<string, string> = { occasion: 'occasion', title: 'title', hosts: 'hosts', story: 'story', cover: 'cover', coverPos: 'cover_pos', privacy: 'privacy', status: 'status', shortfall: 'shortfall' };
     for (const [k, col] of Object.entries(map)) if (sent.has(k)) set[col] = (b as Row)[k];
     if (sent.has('eventDate')) set.event_date = b.eventDate || null;
-    if (sent.has('cover') && !b.cover) set.cover = `/img/s/${occasion(b.occasion ?? g.occasion).cover}.jpg`;
+    // A default picture follows the occasion; a chosen one never changes by itself.
+    const usual = (o: string) => `/img/s/${occasion(o).cover}.jpg`;
+    if (sent.has('cover') && !b.cover) { set.cover = usual(b.occasion ?? g.occasion); set.cover_pos = CENTRE; }
+    else if (!sent.has('cover') && b.occasion && g.cover === usual(g.occasion)) set.cover = usual(b.occasion);
     if (b.delivery) Object.assign(set, { delivery_name: b.delivery.name, delivery_phone: b.delivery.phone, delivery_area: b.delivery.area, delivery_notes: b.delivery.notes });
     if ((b.privacy === 'private' && !g.access_code) || b.newCode) set.access_code = code();
     const keys = Object.keys(set);
@@ -94,15 +108,15 @@ export function ownerRoutes(e: Env) {
   });
   /** Removing a gift people have paid towards means refunding them, so it needs an explicit yes. */
   r.delete('/registries/:id/items/:item', (c) => {
-    const g = owned(e, me(c).id, c.req.param('id')), refund = c.req.query('refund') === '1';
+    const g = owned(e, me(c).id, c.req.param('id')), how = c.req.query('money') ?? '', refund = how === 'refund' || how === 'keep';
     e.db.tx(() => {
       const it = getItem(e, g.id, c.req.param('item'));
       const live = e.db.all("SELECT * FROM orders WHERE item_id=? AND status NOT IN ('cancelled','refunded')", it.id);
-      if (live.some((o) => !['gift_selected', 'awaiting_contributions'].includes(o.status))) throw conflict('This gift has already been ordered, so it stays on your registry.');
+      if (live.some((o) => !['gift_selected', 'awaiting_contributions'].includes(o.status) && !(o.status === 'fully_funded' && o.hold_reason))) throw conflict('This gift has already been ordered, so it stays on your registry.');
       if (it.held) throw conflict('Someone is paying for this right now. Try again in a few minutes.');
       if (it.raised && !refund) throw conflict('People have already contributed to this gift.', 'has_money');
       if (it.state === 'claimed') throw conflict('A guest has reserved this gift. Ask them to release it first.');
-      for (const o of live) cancelOrder(e, o.id, 'The registry owner removed this gift', 'owner');
+      for (const o of live) cancelOrder(e, o.id, 'The registry owner removed this gift', 'owner', how === 'keep');
       e.db.run("UPDATE registry_items SET status='removed' WHERE id=?", it.id);
     });
     return c.json({ ok: true });
@@ -118,7 +132,34 @@ export function ownerRoutes(e: Env) {
     e.db.run('INSERT INTO disputes (id,order_id,opened_by,topic,details,created_at) VALUES (?,?,?,?,?,?)', `ds_${rid()}`, o.id, `Registry owner: ${me(c).name}`, b.topic, b.details, iso(e));
     return c.json({ ok: true }, 201);
   });
-  r.post('/uploads', limit(e, 'upload', 20, 60_000), async (c) => { const b = await body(c, z.object({ image: z.string().max(3_600_000, 'Use a photo under 2.5 MB.') })); return c.json({ url: await saveUpload(e, b.image) }, 201); });
+
+  // ---- goals ---------------------------------------------------------------
+  const mine = (c: C) => owned(e, me(c).id, c.req.param('id')!), goal = (g: Row, id: string) => ownerGoals(e, g.id).find((x) => x.id === id);
+  r.post('/registries/:id/goals', async (c) => { const g = mine(c), b = await body(c, goalIn); return c.json(goal(g, e.db.tx(() => addGoal(e, g.id, b))), 201); });
+  r.patch('/registries/:id/goals/:goal', async (c) => {
+    const g = mine(c), b = await body(c, goalIn.partial().extend({ status: z.enum(['active', 'closed']).optional() }).strict()), sent: Row = await c.req.json();
+    editGoal(e, g.id, c.req.param('goal'), Object.fromEntries(Object.entries(b).filter(([k]) => k in sent))); return c.json(goal(g, c.req.param('goal')));
+  });
+  r.delete('/registries/:id/goals/:goal', (c) => { const how = c.req.query('money'); removeGoal(e, mine(c).id, c.req.param('goal'), how === 'refund' || how === 'keep' ? how : ''); return c.json({ ok: true }); });
+  r.post('/registries/:id/goals/:goal/updates', limit(e, 'update', 10, 60_000), async (c) => { const g = mine(c), b = await body(c, z.object({ body: text(400, 'Write something first.') })); postUpdate(e, g.id, c.req.param('goal'), b.body); return c.json(goalUpdates(e, c.req.param('goal')), 201); });
+  r.post('/registries/:id/goals/:goal/payouts', limit(e, 'payout', 10, 60_000), async (c) => {
+    const g = mine(c), b = await body(c, z.object({ amount: z.number({ error: 'Enter an amount.' }).int('Use whole francs.').positive('Enter an amount.'), payee: text(100, 'Who should be paid?'), purpose: text(160, 'What is the payment for?'), evidence: text(120, 'Enter an invoice, booking or student number.') }));
+    requestPayout(e, g, c.req.param('goal'), b); return c.json(goal(g, c.req.param('goal')), 201);
+  });
+
+  // ---- money: seeing it, and moving what may be moved ------------------------
+  r.get('/registries/:id/money', (c) => { const g = mine(c); listItems(e, g.id); return c.json(moneyMap(e, g)); });
+  r.post('/registries/:id/moves/preview', async (c) => c.json(showPlan(planMove(e, mine(c), (await body(c, move)) as MoveRequest))));
+  r.post('/registries/:id/moves', limit(e, 'move', 20, 60_000), async (c) => { const { stamp, ...b } = await body(c, move.extend({ stamp: z.string().max(120) })); return c.json(moveMoney(e, mine(c), b as MoveRequest, stamp, me(c).id), 201); });
+  r.post('/registries/:id/moves/:move/withdraw', (c) => { withdraw(e, mine(c), c.req.param('move')); return c.json({ ok: true }); });
+
+  // ---- photos ----------------------------------------------------------------
+  r.post('/uploads', limit(e, 'upload', 20, 60_000), async (c) => {
+    const b = await body(c, z.object({ image: z.string().max(3_600_000, 'Use a photo under 2.5 MB.') })), u = await saveUpload(e, b.image);
+    if (c.req.query('for') !== 'profile') e.db.run('INSERT INTO photos VALUES (?,?,?,?)', `ph_${rid()}`, me(c).id, u, iso(e)); return c.json({ url: u }, 201);
+  });
+  r.get('/photos', (c) => c.json(e.db.all('SELECT url FROM photos WHERE user_id=? ORDER BY created_at DESC, rowid DESC LIMIT 24', me(c).id).map((x) => x.url)));
+  r.patch('/profile', async (c) => { const b = await body(c, z.object({ name: text(80, 'Enter your name.'), photo: image })); e.db.run('UPDATE users SET name=?, photo=? WHERE id=?', b.name, b.photo, me(c).id); return c.json({ ok: true }); });
   return r;
 }
 /** Reading a shop link needs no account: people build their list before they sign up. */
