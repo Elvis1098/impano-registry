@@ -1,5 +1,7 @@
 # Impano
 
+**[Open the working preview](https://elvis1098.github.io/impano-registry/)**
+
 A gift registry marketplace for Rwanda. People list the gifts they'd love for any occasion, share one link, and guests
 give a whole gift or part of one. Partner shops confirm and deliver; an administrator oversees money, orders and problems.
 
@@ -43,7 +45,7 @@ npm run test:e2e      # nine journeys in a real browser, phone and desktop (need
 | `server/routes/` | One file per audience: public, owner, retailer, admin, auth. Input is checked here. |
 | `server/node/` | What only a server needs: SQLite, cookies, security headers, link fetching, WhatsApp link previews. |
 | `client/` | React screens. `ui/` is shared; `pages/` has one file per area. Owner, shop and admin code loads only when needed. |
-| `preview/` | Runs the same screens and API inside one web page, with SQLite in WebAssembly. Build with `npm run build:preview`. |
+| `preview/` | Runs the same screens and API inside one web page, with SQLite in WebAssembly. Build with `npm run build:preview`; the `gh-pages` branch holds the built copy that GitHub Pages serves. |
 | `tools/studio/` | Blender scripts that made every product and scene picture. |
 
 ## Rules worth knowing
