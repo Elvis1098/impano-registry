@@ -25,4 +25,4 @@
 .todo a { display: flex; align-items: center; gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--line); text-decoration: none; } .todo a:hover { color: var(--wine); } .todo b { font: 400 25px/1 var(--serif); min-width: 34px; } .todo svg { margin-left: auto; } .ledger div { display: flex; justify-content: space-between; gap: 14px; padding: 9px 0; border-bottom: 1px solid var(--line); } .ledger dd { font-variant-numeric: tabular-nums; font-weight: 600; } .ledger .tot { font-weight: 660; border-bottom: 0; }
 .legal h2 { font-size: 25px; margin-top: 34px; } .legal p, .legal li { max-width: 68ch; margin-top: 10px; } .legal ul { list-style: disc; padding-left: 20px; }
 /* Two actions on one row stand on top of each other until there is width for both. */
-.acts { gap: 8px; justify-content: flex-end; flex-wrap: nowrap; } @media (min-width: 721px) and (max-width: 1500px) { .acts { display: grid; gap: 6px; } }
+.acts { gap: 8px; justify-content: flex-end; flex-wrap: nowrap; } @media (min-width: 721px) and (max-width: 1500px) { .acts { display: grid; gap: 6px; min-width: 134px; } }
