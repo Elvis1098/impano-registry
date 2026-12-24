@@ -24,8 +24,8 @@ export function Notifications() {
 export function Shell({ children, tint }: { children?: ReactNode; tint?: string }) {
   const { session, signOut } = useSession(), [menu, setMenu] = useState(false), loc = useLocation(), nav = useNavigate(), u = session?.user;
   useEffect(() => setMenu(false), [loc.key]);
-  // Nothing competes with finishing a list or a payment. Signed-in people on phones find this in the menu.
-  const focus = /^\/create|\/give\//.test(loc.pathname);
+  // Nothing competes with finishing a list, or with someone else's celebration. Signed-in people on phones find this in the menu.
+  const focus = /^\/create|^\/r\/|^\/receipt\//.test(loc.pathname);
   const create = <Link className={btn('primary', u ? 'btn-s only-l' : 'btn-s')} to="/create"><Plus size={17} className="only-l" />Create a registry</Link>;
   return <><a className="skip" href="#main">Skip to content</a><DemoBar />
     <header className="top" style={tint ? ({ '--top': tint } as CSSProperties) : undefined}><div className="wrap"><Logo />

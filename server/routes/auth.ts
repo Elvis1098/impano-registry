@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { AppError, type Env, conflict, iso, rid, slugify } from '../core/env';
 import { hashPassword, sha256, verifyPassword } from '../core/crypto';
-import { type C, type SessionTransport, type Vars, body, limit, me, normalPhone, openSession, text } from '../core/http';
+import { type C, type SessionTransport, type Vars, body, limit, me, misses, normalPhone, openSession, text } from '../core/http';
 import { notifyAdmins } from '../services/notify';
 const login = z.string().trim().min(1, 'Enter your phone number or email.');
 const password = z.string().min(8, 'Use at least 8 characters.').max(200);
@@ -17,14 +17,16 @@ export function authRoutes(e: Env, t: SessionTransport) {
     const u = c.get('user');
     return { user: u && { id: u.id, name: u.name, role: u.role, email: u.email, phone: u.phone, photo: e.db.get<{ photo: string }>('SELECT photo FROM users WHERE id=?', u.id)!.photo }, unread: u ? e.db.get<{ n: number }>('SELECT count(*) n FROM notifications WHERE user_id=? AND read_at IS NULL', u.id)!.n : 0, demo: e.demo, testPayments: e.payments.test };
   };
+  const wrong = misses('password', 15, 15 * 60_000);
   let decoy: Promise<string> | undefined;
   r.get('/session', (c) => c.json(session(c)));
   r.post('/login', limit(e, 'login', 12, 60_000), async (c) => {
     const b = await body(c, z.object({ login, password: z.string().min(1, 'Enter your password.') }));
-    const id = identity(b.login);
+    const id = identity(b.login), account = `${id?.email ?? id?.phone}:${c.get('clientKey')}`; wrong.check(account);
     const u = id && e.db.get("SELECT * FROM users WHERE (email=? OR phone=?) AND status='active'", id.email, id.phone);
     // Same work either way, so timing doesn't reveal which accounts exist.
     const ok = await verifyPassword(b.password, u?.password_hash ?? (await (decoy ??= hashPassword(rid()))));
+    if (!u || !ok) wrong.add(account);
     if (!u || !ok) throw new AppError(401, 'bad_login', 'That phone number or email and password don’t match.');
     await openSession(e, t, c, u.id); c.set('user', u as any); return c.json(session(c));
   });
@@ -50,6 +52,13 @@ export function authRoutes(e: Env, t: SessionTransport) {
     try { await createUser(c, b.name, b.login, b.password, 'retailer', rt); } catch (x) { e.db.run('DELETE FROM retailers WHERE id=?', rt); throw x; }
     notifyAdmins(e, `${b.business} applied to sell`, b.location, '/admin/retailers');
     return c.json(session(c), 201);
+  });
+  /** Changing it signs out every other device, which is usually why someone changes it. */
+  r.post('/password', limit(e, 'password', 8, 60_000), async (c) => {
+    const u = me(c), b = await body(c, z.object({ current: z.string().min(1, 'Enter your current password.').max(200), next: password }));
+    if (!(await verifyPassword(b.current, e.db.get<{ password_hash: string }>('SELECT password_hash FROM users WHERE id=?', u.id)!.password_hash))) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { current: 'That isn’t your current password.' });
+    e.db.run('UPDATE users SET password_hash=? WHERE id=?', await hashPassword(b.next), u.id); e.db.run('DELETE FROM sessions WHERE user_id=?', u.id);
+    await openSession(e, t, c, u.id); return c.json({ ok: true });
   });
   r.post('/logout', async (c) => {
     const tok = t.read(c); t.clear(c);

@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { PAY_METHODS } from '../../shared/domain';
 import { AppError, type Env, conflict, iso, notFound, rid } from '../core/env';
-import { type C, type Vars, body, limit, normalPhone, phoneOpt, text } from '../core/http';
+import { type C, type Vars, body, limit, misses, normalPhone, phoneOpt, text } from '../core/http';
 import { safeEqual } from '../core/crypto';
 import { LIVE, answer, openQuestion, trace, whereabouts } from '../services/allocations';
 import { applyPaymentEvent, getItem, startGift, startGoalGift, sweep } from '../services/gifting';
@@ -29,12 +29,15 @@ export function publicRoutes(e: Env) {
     return c.json(q.length === 1 ? [] : e.db.all("SELECT slug,title,hosts,occasion,event_date eventDate,cover,cover_pos coverPos FROM registries WHERE privacy='public' AND status='active' AND (title LIKE ?1 ESCAPE '\\' OR hosts LIKE ?1 ESCAPE '\\') ORDER BY created_at DESC LIMIT 24", like));
   });
   /** Private registries answer with the bare minimum until the right code is sent. */
+  const guesses = misses('code', 12, 10 * 60_000);
   const open = (c: C) => {
     const g = e.db.get('SELECT * FROM registries WHERE slug=?', c.req.param('slug') ?? '');
     if (!g || g.status === 'blocked') throw notFound('That registry');
     if (g.privacy === 'private' && c.get('user')?.id !== g.owner_id) {
       const code = (c.req.header('x-registry-code') ?? '').trim().toUpperCase();
-      if (!safeEqual(code, g.access_code)) throw new AppError(403, code ? 'wrong_code' : 'code_required', code ? 'That code doesn’t match. Check the message you were sent.' : `${g.hosts} set this registry to private.`);
+      const who = `${g.id}:${c.get('clientKey')}`; if (code) guesses.check(who);
+      const right = safeEqual(code, g.access_code); if (code && !right) guesses.add(who);
+      if (!right) throw new AppError(403, code ? 'wrong_code' : 'code_required', code ? 'That code doesn’t match. Check the message you were sent.' : `${g.hosts} set this registry to private.`);
     }
     return g;
   };
@@ -43,7 +46,7 @@ export function publicRoutes(e: Env) {
   r.post('/r/:slug/shared', (c) => { e.db.run('UPDATE registries SET shares=shares+1 WHERE id=?', open(c).id); return c.json({ ok: true }); });
 
   const gift = z.object({
-    amount: z.number().int('Use whole francs.').positive('Enter an amount.').optional(), qty: z.number().int().min(1).max(50).default(1),
+    amount: z.number().int('Use whole francs.').positive('Enter an amount.').optional(), expect: z.number().int().optional(), qty: z.number().int().min(1).max(50).default(1),
     name: text(80, 'Tell them who it’s from.'), contact: phoneOpt.default(''), anonymous: z.boolean().default(false), message: text(400).default(''), reach: phoneOpt.default(''),
     preference: z.enum(['flexible', 'specific'], { error: 'Choose what should happen if plans change.' }),
     method: z.enum(PAY_METHODS.map((m) => m.id) as [string, ...string[]]), phone: z.string().trim().default(''),

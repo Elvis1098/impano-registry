@@ -79,9 +79,11 @@ export const PAY_METHODS = [
   { id: 'card', label: 'Bank card', needsPhone: false },
 ] as const;
 
-export const MIN_CONTRIBUTION = 2000;
+export const MIN_CONTRIBUTION = 500;
 /** Goals take small amounts too, down to what is sensible for a mobile money payment. */
 export const MIN_GOAL_CONTRIBUTION = 500;
+/** A few round amounts that make sense for what's left: 5,000 is a good part of a basket, and 50,000 of a fridge. */
+export const partAmounts = (left: number, n = 3) => [500, 1000, 2000, 5000, 10000, 20000, 50000].filter((x) => x <= left * 0.6).slice(-n);
 export const MAX_GOALS = 10;
 /** How long someone has to answer before we treat silence as "no". */
 export const CONSENT_DAYS = 14;

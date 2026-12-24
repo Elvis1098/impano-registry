@@ -53,10 +53,12 @@ npm run test:e2e      # buying, goals and moving money in a real browser, phone 
 - A gift is held for 15 minutes while someone pays, so it can't be sold twice or overfunded.
 - **Fully funded is not bought.** A funded gift goes to the shop only when stock and a delivery address are there, and it is bought when the shop accepts.
 - There is no cash withdrawal. Money pays a shop, pays the company or person a goal owes, or goes back to the giver.
-- The first payment fixes a group gift's price.
+- **Any partner gift can be given whole or in part**, from 500 RWF, whatever it costs. An owner can ask for a gift to come whole. When several of a gift are wanted, parts fill one at a time.
+- The first payment fixes a shared gift's price. If a price changes while someone is at the checkout, they are shown the new one before paying.
 - Commission (5% by default) is recorded on delivery. The most specific rate wins: shop and category, shop, category, base. An order keeps the rate it was placed at.
 - A shop isn't paid for an order with an open problem.
 - Payment events are signed and applied once, however often they arrive. A payment that arrives late counts if the gift is still free, and is queued for refund if not.
+- Wrong passwords and wrong registry codes are limited, and changing a password signs out every other device.
 - Gifts from other websites are reserved, never charged, tracked or commissioned.
 
 ## Goals and changing plans
@@ -76,7 +78,7 @@ The server refuses to start with `NODE_ENV=production` unless `DEMO_MODE=1` is s
 
 1. **Decide who holds the money.** Pooling contributions, holding them for goals and paying third parties may need a licence from the National Bank of Rwanda, or a licensed partner that holds the funds. Get legal advice before choosing a provider. The ledger works either way.
 2. **Add a payment provider.** Implement `PaymentProvider` in `server/services/payment-provider.ts`, return it from `server/node/env.ts`, and point its webhook at `/api/webhooks/payments/<id>`. If its refunds finish later rather than at once, also handle its refund event; today a refund left in `processing` stays there.
-3. **Send messages.** Owners and shops see notifications inside the product. Messages to givers appear on their receipt and queue under Admin, Messages, where someone sends each by WhatsApp. `server/services/notify.ts` is the one place to automate SMS, WhatsApp or email. Password reset and phone verification need this first.
+3. **Send messages.** Owners and shops see notifications inside the product. Messages to givers appear on their receipt and queue under Admin, Messages, where someone sends each by WhatsApp. `server/services/notify.ts` is the one place to automate SMS, WhatsApp or email. Resetting a forgotten password and verifying a phone number need this first.
 4. **Move to shared storage.** One process with SQLite is fine for a pilot. For more, implement `Db` for PostgreSQL, keep uploads in object storage, and move rate limits out of memory.
 5. **Review** the privacy and terms drafts, data-protection registration, tax on commission, and the name "Impano" as a trademark.
 

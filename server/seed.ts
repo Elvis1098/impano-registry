@@ -16,7 +16,7 @@ export async function seedBase(e: Env) {
 }
 export async function seedDemo(e: Env) {
   await seedBase(e);
-  const real = Date.now(); let at = real;
+  const real = e.clock.now(); let at = real;
   const clock = e.clock.now; e.clock.now = () => at;
   const day = (n: number, h = 10) => { at = real - n * 864e5 + (h - 10) * 36e5; if (at > real) at = real - 6e4; };
   const hash = await hashPassword(DEMO_PASSWORD); let ph = 100;
@@ -71,7 +71,7 @@ export async function seedDemo(e: Env) {
       id, o.slug, owner, o.occasion, o.title, o.hosts, o.story, d, `/img/s/${o.cover}.jpg`, o.privacy ?? 'public', o.code ?? null, o.status ?? 'active', o.area ? o.hosts : '', o.area ? '+250788000199' : '', o.area ?? '', o.area ? 'Call on arrival' : '', o.views, o.shares, iso(e));
     return id;
   };
-  const item = (r: string, k: string, o: { pri?: string; group?: boolean; qty?: number; note?: string } = {}) => { const id = `it_${rid()}`, p = e.db.get('SELECT p.*, t.name seller FROM products p JOIN retailers t ON t.id=p.retailer_id WHERE p.id=?', P[k]!)!; e.db.run('INSERT INTO registry_items (id,registry_id,source,product_id,name,image,price,seller,qty,priority,group_enabled,note,position,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, r, 'partner', p.id, p.name, p.image, p.price, p.seller, o.qty ?? 1, o.pri ?? 'love', o.group ? 1 : 0, o.note ?? '', 0, iso(e)); return id; };
+  const item = (r: string, k: string, o: { pri?: string; group?: boolean; qty?: number; note?: string } = {}) => { const id = `it_${rid()}`, p = e.db.get('SELECT p.*, t.name seller FROM products p JOIN retailers t ON t.id=p.retailer_id WHERE p.id=?', P[k]!)!; e.db.run('INSERT INTO registry_items (id,registry_id,source,product_id,name,image,price,seller,qty,priority,group_enabled,note,position,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, r, 'partner', p.id, p.name, p.image, p.price, p.seller, o.qty ?? 1, o.pri ?? 'love', o.group === false ? 0 : 1, o.note ?? '', 0, iso(e)); return id; };
   const ext = (r: string, name: string, price: number, url: string, seller: string, note = '') => { const id = `it_${rid()}`; e.db.run("INSERT INTO registry_items (id,registry_id,source,name,price,url,seller,priority,note,created_at) VALUES (?,?,'external',?,?,?,?,'nice',?,?)", id, r, name, price, url, seller, note, iso(e)); return id; };
   const give = async (r: string, it: string, name: string, d: number, o: { amount?: number; msg?: string; anon?: boolean; method?: string; outcome?: 'failed'; thanked?: boolean; pref?: 'flexible' | 'specific' } = {}) => {
     day(d); const g = e.db.get('SELECT * FROM registries WHERE id=?', r)!;
@@ -89,14 +89,14 @@ export async function seedDemo(e: Env) {
   // --- finished celebrations, so shops and admin have history -----------------
   day(74); const u1 = user('customer', 'Grace Mutesi', 'grace@impano.example');
   const g1 = reg(u1, { slug: 'grace-and-olivier', occasion: 'wedding', title: 'Grace & Olivier', hosts: 'Grace & Olivier', story: 'Thank you for helping us start our home.', inDays: -30, cover: 'wedding', area: 'Kibagabaga, Kigali', views: 412, shares: 38 });
-  const a1 = item(g1, 'washer', { group: true, pri: 'most' }), a2 = item(g1, 'dinner'), a3 = item(g1, 'linen'), a4 = item(g1, 'basket'), a5 = item(g1, 'tv', { group: true });
+  const a1 = item(g1, 'washer', { pri: 'most' }), a2 = item(g1, 'dinner'), a3 = item(g1, 'linen'), a4 = item(g1, 'basket'), a5 = item(g1, 'tv');
   await give(g1, a2, 'Jeanne d’Arc', 66, { msg: 'For many dinners together.', thanked: true }); ship(a2, 65, ...all);
   await give(g1, a1, 'Bosco & Family', 64, { amount: 220000, thanked: true }); await give(g1, a1, 'Colleagues at work', 60, { amount: 300000, msg: 'From all of us on the third floor.', thanked: true }); ship(a1, 58, ...all);
   await give(g1, a3, 'Chantal', 55, { thanked: true }); ship(a3, 54, ...all); await give(g1, a4, 'Mama Olivier', 47, { thanked: true }); ship(a4, 45, ...all);
   await give(g1, a5, 'Uncle Vincent', 43, { amount: 400000, method: 'card', thanked: true }); await give(g1, a5, 'Diane', 41, { amount: 240000 }); ship(a5, 39, ...all);
   day(52); const u2 = user('customer', 'Patrick Nshuti', 'patrick@impano.example');
   const g2 = reg(u2, { slug: 'patricks-graduation', occasion: 'graduation', title: 'Patrick’s graduation', hosts: 'Patrick', story: 'Four years of engineering, done. These would help with what comes next.', inDays: -18, cover: 'graduation', area: 'Gikondo, Kigali', views: 187, shares: 14 });
-  const b1 = item(g2, 'laptop', { group: true, pri: 'most', note: 'Mine has done four years and it shows.' }), b2 = item(g2, 'headphones'), b3 = item(g2, 'suitcase', { group: true });
+  const b1 = item(g2, 'laptop', { pri: 'most', note: 'Mine has done four years and it shows.' }), b2 = item(g2, 'headphones'), b3 = item(g2, 'suitcase');
   for (const [n, a, d, m] of [['Papa & Maman', 400000, 36, 'We are so proud of you.'], ['Aunt Rose', 150000, 34, ''], ['The study group', 130000, 31, 'You still owe us notes.'], ['Emmanuel', 100000, 29, 'Congratulations, engineer!']] as const) await give(g2, b1, n, d, { amount: a, msg: m, thanked: true });
   ship(b1, 27, ...all); await give(g2, b2, 'Solange', 25, { msg: 'For the bus to Musanze.' }); ship(b2, 24, ...all); await give(g2, b3, 'Kevin', 22, { amount: 40000 });
   day(40); const bg = goal(g2, 'study', 'My engineering licence', 'I’ve finished the degree. Registering as an engineer means two exams and a fee, and then I can sign my own drawings.', 250000, null);
@@ -107,21 +107,22 @@ export async function seedDemo(e: Env) {
   // --- live registries --------------------------------------------------------
   day(26); const aline = user('customer', 'Aline Uwimana', DEMO_LOGINS.customer);
   const w = reg(aline, { slug: 'aline-and-eric', occasion: 'wedding', title: 'Aline & Eric', hosts: 'Aline & Eric', story: 'We’re getting married in Kigali and moving into our first place together. Having you with us is the real gift. If you’d like to help us fill the house as well, these are the things we’d use every day.', inDays: 39, cover: 'wedding', area: 'KG 11 Ave, Kimironko, Kigali', views: 268, shares: 23 });
-  const w1 = item(w, 'fridge', { group: true, pri: 'most', note: 'The big one. Every bit helps.' }), w2 = item(w, 'washer', { group: true, pri: 'most' }), w3 = item(w, 'pots', { pri: 'most' });
-  item(w, 'armchair', { group: true, note: 'Eric has already chosen its corner.' }); const w5 = item(w, 'dinner'), w6 = item(w, 'microwave'); item(w, 'linen'); item(w, 'imigongo'); const w9 = item(w, 'glasses', { qty: 2, note: 'We’d love two sets.' }); item(w, 'basket', { pri: 'nice' }); item(w, 'lamp', { pri: 'nice' }); item(w, 'laptop', { group: true, note: 'One between us, while Eric finishes his master’s.' });
+  const w1 = item(w, 'fridge', { pri: 'most', note: 'The big one. Every bit helps.' }), w2 = item(w, 'washer', { pri: 'most' }), w3 = item(w, 'pots', { pri: 'most' });
+  item(w, 'armchair', { note: 'Eric has already chosen its corner.' }); const w5 = item(w, 'dinner'), w6 = item(w, 'microwave'); const w7 = item(w, 'linen'), w8 = item(w, 'imigongo'); const w9 = item(w, 'glasses', { qty: 2, note: 'We’d love two sets.' }); item(w, 'basket', { pri: 'nice' }); item(w, 'lamp', { pri: 'nice' }); item(w, 'laptop', { note: 'One between us, while Eric finishes his master’s.' });
   const w12 = goal(w, 'honeymoon', 'Four nights by Lake Kivu', 'We haven’t had a holiday together yet. Four nights in Karongi, a boat out to the islands, and no wedding planning.', 600000, 45);
   ext(w, 'Cast-iron casserole, 26 cm', 74000, 'https://www.amazon.com/s?k=cast+iron+casserole+26cm', 'amazon.com', 'Any deep colour is lovely.');
   await give(w, w1, 'Uncle Théogène', 21, { amount: 200000, msg: 'May your home always have room for one more.', thanked: true }); await give(w, w3, 'Clarisse', 19, { msg: 'So you have no excuse not to invite us.', thanked: true }); ship(w3, 18, ...all);
   await give(w, w1, 'Eric’s team at work', 15, { amount: 300000, msg: 'From all nine of us. Congratulations!' }); await give(w, w5, 'Marie-Louise', 13, { msg: 'With all my love to you both.' }); ship(w5, 5, 'accept', 'dispatch');
   await give(w, w1, 'Divine', 9, { amount: 100000, pref: 'specific' }); await give(w, w2, 'The Kagabo family', 8, { amount: 150000, msg: 'We can’t wait to dance.' }); await give(w, w9, 'Samuel', 7); ship(w9, 6, 'accept');
   await give(w, w1, 'Someone who loves you', 4, { amount: 50000, anon: true, pref: 'specific', msg: 'Be good to each other.' }); await give(w, w2, 'Hervé', 3, { amount: 30000, method: 'airtel' }); await give(w, w6, 'Josiane & Paul', 1, { msg: 'For the nights nobody wants to cook.' });
+  await give(w, w7, 'Ange', 10, { amount: 15000 }); await give(w, w7, 'Claudine', 5, { amount: 10000, msg: 'It’s not much, but it comes with a big hug.' }); await give(w, w8, 'Your neighbours', 2, { amount: 45000, msg: 'So the new place feels like home.' });
   await give(w, w12, 'Eric’s aunties', 11, { amount: 150000, msg: 'Send us a photo of the lake.' }); await give(w, w12, 'Solange', 6, { amount: 60000, pref: 'specific', msg: 'For one very good dinner.' });
   day(12); const m = reg(aline, { slug: 'mamas-sixtieth', occasion: 'birthday', title: 'Mama’s sixtieth', hosts: 'The Uwimana children', story: 'She doesn’t know about this yet, so please don’t mention it to her.', inDays: 61, cover: 'birthday', privacy: 'private', code: 'MAMA60', views: 19, shares: 6 });
-  const m1 = item(m, 'cooker', { group: true, pri: 'most', note: 'Hers is older than Eric.' }); item(m, 'towels'); item(m, 'coffee');
+  const m1 = item(m, 'cooker', { pri: 'most', note: 'Hers is older than Eric.' }); item(m, 'towels'); item(m, 'coffee');
   await give(m, m1, 'Aline', 11, { amount: 100000 }); await give(m, m1, 'Thierry', 10, { amount: 80000 });
 
   day(24); const f = reg(aline, { slug: 'alines-fellowship', occasion: 'milestone', title: 'Aline’s fellowship in Accra', hosts: 'Aline', story: 'I’ve been given a place on a six-month public health fellowship. My studies are covered. Getting there isn’t, and a few of you have asked how you could help.', inDays: 74, cover: 'journey', area: 'KG 11 Ave, Kimironko, Kigali', views: 131, shares: 17 });
-  const f1 = goal(f, 'travel', 'My flight to Accra', 'A return ticket from Kigali, with one suitcase. I need to book it six weeks before I leave.', 1000000, 32), f2 = goal(f, 'home', 'A room for the first month', 'My stipend arrives at the end of the first month, so I need a room until then.', 400000, 60), f3 = item(f, 'suitcase', { group: true }); item(f, 'headphones', { note: 'For the flight, and for studying in a shared house.' });
+  const f1 = goal(f, 'travel', 'My flight to Accra', 'A return ticket from Kigali, with one suitcase. I need to book it six weeks before I leave.', 1000000, 32), f2 = goal(f, 'home', 'A room for the first month', 'My stipend arrives at the end of the first month, so I need a room until then.', 400000, 60), f3 = item(f, 'suitcase'); item(f, 'headphones', { note: 'For the flight, and for studying in a shared house.' });
   for (const [n, a, d, p, m] of [['Papa', 250000, 22, 'specific', 'Go and learn everything, then come home and teach us.'], ['Uncle Théogène', 150000, 19, 'flexible', ''], ['My old ward team', 120000, 14, 'flexible', 'We’ve saved your locker.'], ['Marie-Louise', 60000, 9, 'specific', 'Window seat!'], ['Hervé', 40000, 5, 'flexible', '']] as const) await give(f, f1, n, d, { amount: a, pref: p, msg: m });
   await give(f, f2, 'Clarisse', 8, { amount: 60000, msg: 'Get one with a window.' }); await give(f, f3, 'Josiane', 12, { amount: 30000 }); await give(f, f3, 'Samuel', 10, { amount: 25000, pref: 'specific', msg: 'A good suitcase lasts twenty years.' });
   day(12, 15); postUpdate(e, f, f1, 'My visa came through this morning. It’s really happening.');
@@ -129,18 +130,18 @@ export async function seedDemo(e: Env) {
 
   day(20); const u3 = user('customer', 'Keza Ingabire', 'keza@impano.example');
   const k = reg(u3, { slug: 'keza-turns-30', occasion: 'birthday', title: 'Keza turns 30', hosts: 'Keza', story: 'Dinner at mine, music until the neighbours complain. No presents needed, but a few of you asked.', inDays: 16, cover: 'birthday', area: 'Nyamirambo, Kigali', views: 143, shares: 11 });
-  const k1 = item(k, 'headphones', { pri: 'most' }), k2 = item(k, 'suitcase', { group: true, pri: 'most', note: 'Zanzibar in March!' }), k3 = item(k, 'coffee'); item(k, 'mirror'); item(k, 'vase', { pri: 'nice' }); const k6 = item(k, 'airfryer');
+  const k1 = item(k, 'headphones', { pri: 'most' }), k2 = item(k, 'suitcase', { pri: 'most', note: 'Zanzibar in March!' }), k3 = item(k, 'coffee'); item(k, 'mirror'); item(k, 'vase', { pri: 'nice' }); const k6 = item(k, 'airfryer');
   await give(k, k3, 'Liliane', 14, { msg: 'Happy birthday, coffee snob.' }); ship(k3, 13, ...all); await give(k, k2, 'Yves', 6, { amount: 30000 }); await give(k, k2, 'Nadine', 5, { amount: 25000, msg: 'Take me with you.' }); await give(k, k1, 'Kevin', 4, { outcome: 'failed' }); await give(k, k6, 'The Friday crew', 2, { msg: '30 looks good on you.' }); ship(k6, 1, 'accept');
 
   day(17); const u4 = user('customer', 'Diane Mukamana', 'diane@impano.example');
   const n = reg(u4, { slug: 'welcoming-baby-uwase', occasion: 'baby', title: 'Welcoming Baby Uwase', hosts: 'Diane & Christian', story: 'She’s due in the new year. We’ve borrowed most of what we need, so this is a short list of what’s left.', inDays: 27, cover: 'baby', privacy: 'public', area: 'Rebero, Kigali', views: 96, shares: 9 });
-  const n1 = item(n, 'cot', { group: true, pri: 'most' }), n2 = item(n, 'highchair'), n3 = item(n, 'babyblanket'); item(n, 'rings', { pri: 'nice' }); item(n, 'towels', { pri: 'nice' });
+  const n1 = item(n, 'cot', { pri: 'most' }), n2 = item(n, 'highchair'), n3 = item(n, 'babyblanket'); item(n, 'rings', { pri: 'nice' }); item(n, 'towels', { pri: 'nice' });
   await give(n, n1, 'Grandma Agnès', 12, { amount: 120000, msg: 'For my first granddaughter.' }); await give(n, n3, 'Sonia', 10, { msg: 'The bear is called Kamanzi.' }); ship(n3, 9, ...all); await give(n, n1, 'Christian’s sisters', 5, { amount: 90000 }); await give(n, n2, 'Olive', 3);
 
   day(15); const u5 = user('customer', 'Jean-Paul Ndahiro', 'jeanpaul@impano.example');
   const h = reg(u5, { slug: 'the-ndahiros-new-home', occasion: 'home', title: 'The Ndahiros’ new home', hosts: 'Jean-Paul & Solange', story: 'Eleven years of renting, and now a door that’s ours. Come and see it. Bring shoes you can dance in.', inDays: 11, cover: 'home', views: 121, shares: 12 });
-  const h1 = item(h, 'coffeetable', { group: true, pri: 'most' }), h2 = item(h, 'rug', { group: true }), h3 = item(h, 'lamp'); item(h, 'mirror'); item(h, 'basket', { pri: 'nice' }); item(h, 'kettle'); item(h, 'blender');
-  await give(h, h1, 'Innocent', 9, { amount: 90000 }); await give(h, h1, 'Church choir', 8, { amount: 100000, msg: 'May this house be full of song.' }); await give(h, h2, 'Pacifique', 6, { amount: 60000 }); await give(h, h3, 'Alice', 2, { msg: 'Let there be light!' });
+  const h1 = item(h, 'coffeetable', { pri: 'most' }), h2 = item(h, 'rug'), h3 = item(h, 'lamp'); item(h, 'mirror'); item(h, 'basket', { pri: 'nice' }); const h6 = item(h, 'kettle'); item(h, 'blender');
+  await give(h, h1, 'Innocent', 9, { amount: 90000 }); await give(h, h1, 'Church choir', 8, { amount: 100000, msg: 'May this house be full of song.' }); await give(h, h2, 'Pacifique', 6, { amount: 60000 }); await give(h, h6, 'Yvonne', 5, { amount: 10000 }); await give(h, h3, 'Alice', 2, { msg: 'Let there be light!' });
   day(14); const h9 = goal(h, 'home', 'The van and two strong men', 'Eleven years of furniture, one day, and a very steep road.', 180000, null); await give(h, h9, 'Solange’s brothers', 9, { amount: 100000, msg: 'We offered to carry it. She said no.' }); await give(h, h9, 'Neighbours from Gikondo', 4, { amount: 80000 });
   day(1, 9); requestPayout(e, e.db.get('SELECT * FROM registries WHERE id=?', h)!, h9, { amount: 180000, payee: 'Umusozi Movers', purpose: 'Van and two movers for one day', evidence: 'Quotation 0457' });
 

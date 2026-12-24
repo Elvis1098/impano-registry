@@ -10,7 +10,9 @@ import { notify, tell } from './notify';
 
 export interface ItemView {
   id: string; name: string; image: string; source: 'partner' | 'external'; seller: string; url: string | null; category: string | null; productId: string | null;
-  price: number; qty: number; total: number; priority: string; note: string; group: boolean;
+  price: number; qty: number; total: number;
+  /** What part-gifts are adding up to right now (one of them, when several were asked for), and everything ever paid towards the gift. */
+  share: number; given: number; priority: string; note: string; group: boolean;
   state: 'available' | 'funding' | 'reserved' | 'unavailable' | 'gifted' | 'claimed';
   raised: number; held: number; remaining: number; left: number; gifted: number; givers: number;
   orderStatus: string | null; holdReason: string | null; deliveryNote: string; description: string;
@@ -54,36 +56,36 @@ function view(e: Env, i: Row): ItemView {
   const base = { id: i.id, name: i.name, image: i.image, source: i.source, url: i.url, category: i.category ?? null, productId: i.product_id, qty: i.qty, priority: i.priority, note: i.note, deliveryNote: i.delivery_note ?? '', description: i.p_desc ?? '' };
   if (i.source === 'external') {
     const c = e.db.get("SELECT status FROM external_claims WHERE item_id=? AND status<>'released'", i.id);
-    return { ...base, seller: i.seller, price: i.price, total: i.price * i.qty, group: false, state: c ? 'claimed' : 'available', raised: 0, held: 0, remaining: i.price * i.qty, left: c ? 0 : i.qty, gifted: c?.status === 'bought' ? i.qty : 0, givers: 0, orderStatus: null, holdReason: null };
+    return { ...base, seller: i.seller, price: i.price, total: i.price * i.qty, share: i.price * i.qty, given: 0, group: false, state: c ? 'claimed' : 'available', raised: 0, held: 0, remaining: i.price * i.qty, left: c ? 0 : i.qty, gifted: c?.status === 'bought' ? i.qty : 0, givers: 0, orderStatus: null, holdReason: null };
   }
   const orders = e.db.all("SELECT * FROM orders WHERE item_id=? AND status NOT IN ('cancelled','refunded') ORDER BY created_at DESC", i.id);
   // Money that has arrived is counted by where it is now; money still being paid, by what it's being paid for.
   const sums = [...e.db.all<{ order_id: string; status: string; s: number; n: number }>(`SELECT order_id, 'confirmed' status, sum(amount) s, count(DISTINCT contribution_id) n FROM allocations WHERE item_id=? AND status IN ${LIVE} GROUP BY 1`, i.id), ...e.db.all<{ order_id: string; status: string; s: number; n: number }>("SELECT order_id, 'pending' status, sum(amount) s, count(*) n FROM contributions WHERE item_id=? AND status='pending' GROUP BY 1", i.id)];
   const sum = (o: string, st: string) => sums.find((x) => x.order_id === o && x.status === st);
-  const group = !!i.group_enabled && i.qty === 1;
-  const g = group ? orders[0] : undefined;
-  const raised = g ? sum(g.id, 'confirmed')?.s ?? 0 : 0, held = g ? sum(g.id, 'pending')?.s ?? 0 : 0;
+  const open = orders.filter((o) => OPEN.includes(o.status)), given = sums.filter((x) => x.status === 'confirmed').reduce((s, x) => s + x.s, 0);
+  // Part-gifts gather in one open order at a time. Whole ones, when several were asked for, each get their own.
+  const pool = open.find((o) => o.is_group && (sum(o.id, 'confirmed') || sum(o.id, 'pending')));
+  const inPool = pool ? sum(pool.id, 'confirmed')?.s ?? 0 : 0, held = pool ? sum(pool.id, 'pending')?.s ?? 0 : 0;
+  const group = !!i.group_enabled || !!pool;
   // The price is fixed by the first person who pays; until then it follows the shop.
-  const price = g && raised + held > 0 ? g.unit_price : i.p_price;
-  const total = price * i.qty;
+  const price = pool ? pool.unit_price : i.p_price, total = price * i.qty;
   const giftedQ = orders.filter((o) => !OPEN.includes(o.status)).reduce((s, o) => s + o.qty, 0);
-  const heldQ = group ? 0 : orders.filter((o) => OPEN.includes(o.status)).reduce((s, o) => s + o.qty, 0);
-  const left = Math.max(0, i.qty - giftedQ - heldQ);
+  const left = Math.max(0, i.qty - giftedQ - open.filter((o) => o === pool || !o.is_group).reduce((s, o) => s + o.qty, 0));
   const sellable = i.p_status === 'active' && i.t_status === 'active' && i.stock > 0;
-  const remaining = group ? Math.max(0, total - raised - held) : left * price;
-  const state: ItemView['state'] = giftedQ >= i.qty ? 'gifted' : !sellable ? 'unavailable' : remaining === 0 ? 'reserved' : raised > 0 ? 'funding' : 'available';
+  const share = pool ? pool.total : price, remaining = pool ? Math.max(0, share - inPool - held) : !left ? 0 : group ? price : left * price;
+  const state: ItemView['state'] = giftedQ >= i.qty ? 'gifted' : !sellable ? 'unavailable' : !remaining && !left ? 'reserved' : inPool > 0 ? 'funding' : 'available';
   const last = orders.find((o) => !OPEN.includes(o.status)) ?? orders[0];
-  return { ...base, seller: i.t_name, price, total, group, state, raised: group ? raised : giftedQ * price, held, remaining, left: group ? (state === 'gifted' ? 0 : 1) : Math.min(left, i.stock), gifted: giftedQ,
+  return { ...base, seller: i.t_name, price, total, share, given, group, state, raised: state === 'gifted' ? given : inPool, held, remaining, left: Math.min(left, i.stock), gifted: giftedQ,
     givers: sums.filter((x) => x.status === 'confirmed').reduce((s, x) => s + x.n, 0), orderStatus: last?.status ?? null, holdReason: last?.hold_reason ?? null };
 }
 
-export interface GiftInput { amount?: number; qty: number; name: string; contact: string; reach: string; anonymous: boolean; message: string; preference: Preference; method: string; phone: string; userId?: string | null }
+export interface GiftInput { amount?: number; expect?: number; qty: number; name: string; contact: string; reach: string; anonymous: boolean; message: string; preference: Preference; method: string; phone: string; userId?: string | null }
 /** The order that contributions to a gift gather in. Opened by whoever puts money there first. */
-export function openOrder(e: Env, reg: Row, it: ItemView, qty = 1): Row {
-  const open = it.group && e.db.get("SELECT * FROM orders WHERE item_id=? AND status IN ('gift_selected','awaiting_contributions')", it.id); if (open) return open;
+export function openOrder(e: Env, reg: Row, it: ItemView, qty = 1, parts = true): Row {
+  const open = parts && e.db.get("SELECT * FROM orders WHERE item_id=? AND is_group=1 AND status IN ('gift_selected','awaiting_contributions')", it.id); if (open) return open;
   const prod = e.db.get('SELECT * FROM products WHERE id=?', it.productId)!, id = `or_${rid()}`, n = e.db.get<{ n: number }>('SELECT count(*) n FROM orders')!.n;
   e.db.run(`INSERT INTO orders (id,number,registry_id,item_id,retailer_id,product_id,is_group,qty,unit_price,total,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    id, `IM-${1001 + n}`, reg.id, it.id, prod.retailer_id, prod.id, it.group ? 1 : 0, qty, it.price, it.price * qty, 'gift_selected', iso(e), iso(e));
+    id, `IM-${1001 + n}`, reg.id, it.id, prod.retailer_id, prod.id, parts ? 1 : 0, qty, it.price, it.price * qty, 'gift_selected', iso(e), iso(e));
   e.db.run('INSERT INTO order_events VALUES (?,?,?,?,?,?)', `ev_${rid()}`, id, 'gift_selected', '', 'guest', iso(e));
   return e.db.get('SELECT * FROM orders WHERE id=?', id)!;
 }
@@ -96,16 +98,22 @@ export async function startGift(e: Env, reg: Row, itemId: string, g: GiftInput) 
     if (it.state === 'unavailable') throw conflict('The shop is out of stock right now, so we can’t take payment for this gift.', 'gone');
     if (it.state === 'reserved') throw conflict('Another guest is paying for this right now. If they don’t finish, it opens up again within 15 minutes.', 'held');
     let amount: number, qty = 1;
-    if (it.group) {
+    // Someone who names an amount is giving part of one. Otherwise they're giving whole ones, or what's left of a single gift.
+    const parts = it.group && (g.amount !== undefined || it.qty === 1);
+    if (parts) {
+      if (!it.remaining) throw conflict('Another guest is paying the last part of this one right now. You can still give a whole one.', 'held');
       amount = g.amount ?? it.remaining;
       const min = Math.min(MIN_CONTRIBUTION, it.remaining);
       if (amount > it.remaining) throw new AppError(422, 'too_much', `Only ${rwf(it.remaining)} is still needed.`, { amount: `Only ${rwf(it.remaining)} is still needed for this gift.` });
       if (amount < min) throw new AppError(422, 'too_little', `The smallest contribution is ${rwf(min)}.`, { amount: `The smallest contribution is ${rwf(min)}.` });
     } else {
+      if (g.amount !== undefined) throw conflict(`${reg.hosts} would like this one to be given whole.`, 'whole_only');
       qty = g.qty; amount = qty * it.price;
       if (qty > it.left) throw new AppError(422, 'too_many', `Only ${it.left} left to give.`, { qty: `Only ${it.left} left to give.` });
     }
-    return { amount, item: itemId, order: openOrder(e, reg, it, qty).id as string, goal: null, what: it.name };
+    // Nobody is ever charged a different amount from the one on the button they pressed.
+    if (g.expect !== undefined && g.expect !== amount) throw conflict(`This has changed since you opened the page. It’s now ${rwf(amount)}.`, 'changed');
+    return { amount, item: itemId, order: openOrder(e, reg, it, qty, parts).id as string, goal: null, what: it.name };
   });
 }
 /** The same checkout for a goal. There is no order: a goal's money is used later, through a payment the owner asks for. */
@@ -171,7 +179,7 @@ function reopen(e: Env, c: Row) {
   if (o.is_group ? it.remaining < c.amount : it.left < o.qty) return false;
   if (OPEN.includes(o.status)) return true;
   if (o.status !== 'cancelled') return false;
-  if (o.is_group && e.db.get("SELECT 1 FROM orders WHERE item_id=? AND status IN ('gift_selected','awaiting_contributions')", c.item_id)) return false;
+  if (o.is_group && e.db.get("SELECT 1 FROM orders WHERE item_id=? AND is_group=1 AND status IN ('gift_selected','awaiting_contributions')", c.item_id)) return false;
   if (e.db.get('SELECT 1 FROM refunds WHERE order_id=?', o.id)) return false;
   setStatus(e, o, 'gift_selected', 'system', 'Late payment received');
   return true;

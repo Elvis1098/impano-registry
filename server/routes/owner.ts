@@ -31,7 +31,6 @@ const goalIn = z.object({
 });
 const spot = z.object({ kind: z.enum(['item', 'goal', 'waiting']), id: z.string().max(40) });
 const move = z.object({ from: spot, to: spot, amount: z.number({ error: 'Enter an amount.' }).int('Use whole francs.').min(0), ask: z.boolean().default(false), reason: text(200).default('') });
-export const GROUP_DEFAULT_FROM = 100_000;
 
 export function ownerRoutes(e: Env) {
   const r = new Hono<Vars>();
@@ -43,7 +42,7 @@ export function ownerRoutes(e: Env) {
       const p = e.db.get("SELECT p.*, t.name seller FROM products p JOIN retailers t ON t.id=p.retailer_id WHERE p.id=? AND p.status='active' AND t.status='active'", i.productId);
       if (!p) throw notFound('That gift');
       if (e.db.get("SELECT 1 FROM registry_items WHERE registry_id=? AND product_id=? AND status='active'", regId, p.id)) throw conflict(`${p.name} is already on this registry.`, 'duplicate');
-      e.db.run('INSERT INTO registry_items (id,registry_id,source,product_id,name,image,price,seller,qty,priority,group_enabled,note,position,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, regId, 'partner', p.id, p.name, p.image, p.price, p.seller, i.qty, i.priority, (i.group ?? p.price >= GROUP_DEFAULT_FROM) && i.qty === 1 ? 1 : 0, i.note, pos, iso(e));
+      e.db.run('INSERT INTO registry_items (id,registry_id,source,product_id,name,image,price,seller,qty,priority,group_enabled,note,position,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, regId, 'partner', p.id, p.name, p.image, p.price, p.seller, i.qty, i.priority, (i.group ?? true) ? 1 : 0, i.note, pos, iso(e));
     } else {
       let seller = i.seller; if (!seller) seller = new URL(i.url).hostname.replace(/^www\./, '');
       e.db.run('INSERT INTO registry_items (id,registry_id,source,name,image,price,url,seller,qty,priority,note,position,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', id, regId, 'external', i.name, i.image, i.price, i.url, seller, i.qty, i.priority, i.note, pos, iso(e));
@@ -96,11 +95,11 @@ export function ownerRoutes(e: Env) {
     const b = await body(c, z.object({ priority: priority.optional(), note: text(200).optional(), group: z.boolean().optional(), qty: z.number().int().min(1).max(50).optional(), name: text(140, 'Name this gift.').optional(), price: money.optional(), image: image.optional() }));
     e.db.tx(() => {
       const it = getItem(e, g.id, c.req.param('item'));
-      const busy = it.raised + it.held > 0 || it.gifted > 0 || !['available', 'unavailable'].includes(it.state);
+      const busy = it.raised + it.held > 0 || it.gifted > 0 || (it.source === 'partner' && it.state !== 'unavailable' && it.left < Math.min(it.qty, e.db.get<{ stock: number }>('SELECT stock FROM products WHERE id=?', it.productId)!.stock)) || !['available', 'unavailable'].includes(it.state);
       if (busy && [b.group, b.qty, b.price].some((v) => v !== undefined)) throw conflict('Someone has already given towards this gift, so its price, quantity and group setting are fixed.');
       const qty = b.qty ?? it.qty;
       const set: Row = { priority: b.priority ?? it.priority, note: b.note ?? it.note, qty };
-      if (it.source === 'partner') set.group_enabled = (b.group ?? it.group) && qty === 1 ? 1 : 0;
+      if (it.source === 'partner') set.group_enabled = b.group ?? it.group ? 1 : 0;
       else Object.assign(set, { name: b.name ?? it.name, price: b.price ?? it.price, image: b.image ?? it.image });
       const k = Object.keys(set); e.db.run(`UPDATE registry_items SET ${k.map((x) => `${x}=?`).join(',')} WHERE id=?`, ...k.map((x) => set[x]), it.id);
     });
@@ -114,7 +113,7 @@ export function ownerRoutes(e: Env) {
       const live = e.db.all("SELECT * FROM orders WHERE item_id=? AND status NOT IN ('cancelled','refunded')", it.id);
       if (live.some((o) => !['gift_selected', 'awaiting_contributions'].includes(o.status) && !(o.status === 'fully_funded' && o.hold_reason))) throw conflict('This gift has already been ordered, so it stays on your registry.');
       if (it.held) throw conflict('Someone is paying for this right now. Try again in a few minutes.');
-      if (it.raised && !refund) throw conflict('People have already contributed to this gift.', 'has_money');
+      if (it.given && !refund) throw conflict('People have already contributed to this gift.', 'has_money');
       if (it.state === 'claimed') throw conflict('A guest has reserved this gift. Ask them to release it first.');
       for (const o of live) cancelOrder(e, o.id, 'The registry owner removed this gift', 'owner', how === 'keep');
       e.db.run("UPDATE registry_items SET status='removed' WHERE id=?", it.id);

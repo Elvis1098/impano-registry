@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 const BASE = `
 CREATE TABLE retailers (
   id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, tagline TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '',
@@ -164,15 +164,22 @@ ${Object.keys(REBUILT).map((n) => `DROP TABLE ${n}; ALTER TABLE new_${n} RENAME 
 ${REBUILT_INDEXES}
 PRAGMA user_version = 2;
 `;
+/**
+ * v3: any gift can be given in part. Before, only gifts of 100,000 RWF or more (and never several of the same) could be,
+ * unless the owner said otherwise. A dearer gift that's switched off was switched off by its owner, so it stays that way.
+ * An order that went back to collecting gathers part-gifts too, whoever started it.
+ */
+const TO_V3 = "UPDATE registry_items SET group_enabled=1 WHERE source='partner' AND group_enabled=0 AND (qty>1 OR price<100000);\n  UPDATE orders SET is_group=1 WHERE is_group=0 AND status='awaiting_contributions'";
 export function migrate(db: { exec(s: string): void; get<T>(s: string): T | undefined }) {
-  const v = db.get<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0;
+  let v = db.get<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0;
   if (v === 0) { db.exec(SCHEMA); db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`); return true; }
   if (v === 1) {
     db.exec('PRAGMA foreign_keys=OFF');
     try { db.exec(`BEGIN;${TO_V2}`); const bad = db.get('PRAGMA foreign_key_check'); if (bad) throw new Error('The upgrade to v2 left a broken reference.'); db.exec('COMMIT'); }
     catch (x) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw x; } finally { db.exec('PRAGMA foreign_keys=ON'); }
-    return false;
+    v = 2;
   }
+  if (v === 2) { db.exec(`BEGIN;${TO_V3};PRAGMA user_version = 3;COMMIT`); return false; }
   if (v !== SCHEMA_VERSION) throw new Error(`Database is at schema v${v}; this build expects v${SCHEMA_VERSION}.`);
   return false;
 }

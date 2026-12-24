@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { AppError, type Env } from './core/env';
 import { type C, type SessionTransport, type Vars, loadUser } from './core/http';
 import { adminRoutes } from './routes/admin';
@@ -16,10 +17,11 @@ export function createApi(e: Env, session: SessionTransport, clientKey: (c: C) =
       const o = c.req.header('origin');
       if (o && o !== 'null' && new URL(o).host !== (c.req.header('x-forwarded-host') ?? c.req.header('host') ?? new URL(c.req.url).host)) throw new AppError(403, 'origin', 'That request came from another site.');
       if (c.req.method !== 'DELETE' && !(c.req.header('content-type') ?? '').startsWith('application/json')) throw new AppError(400, 'content_type', 'Send JSON.');
-      if (Number(c.req.header('content-length') ?? 0) > 4_000_000) throw new AppError(422, 'too_big', 'That’s too large to send.');
     }
     await next(); c.header('Cache-Control', 'no-store');
   });
+  // Counts the bytes as they arrive, so leaving out the length doesn't get around it.
+  app.use('*', bodyLimit({ maxSize: 4_000_000, onError: () => { throw new AppError(422, 'too_big', 'That’s too large to send.'); } }));
   app.use('*', loadUser(e, session));
   app.route('/auth', authRoutes(e, session));
   app.route('/link', linkRoutes(e));

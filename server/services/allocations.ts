@@ -85,8 +85,8 @@ function place(e: Env, reg: Row, s: Spot, asTarget: boolean): Place {
     return { kind: 'goal', id: g.id, name: g.title, image: g.image, total: g.target, raised: g.raised, remaining: g.remaining, open: !asTarget || !why, why };
   }
   const i = getItem(e, reg.id, s.id);
-  const why = i.source === 'external' ? 'Guests buy this one from another website.' : i.qty > 1 ? 'You asked for more than one of these, so they’re given one at a time.' : i.state === 'gifted' ? 'It’s already fully funded.' : i.state === 'unavailable' ? 'The shop is out of stock.' : i.state === 'reserved' ? 'A guest is paying for it now.' : undefined;
-  return { kind: 'item', id: i.id, name: i.name, image: i.image, total: i.total, raised: i.raised, remaining: i.remaining, open: !asTarget || !why, why };
+  const why = i.source === 'external' ? 'Guests buy this one from another website.' : i.state === 'gifted' ? 'It’s already fully funded.' : i.state === 'unavailable' ? 'The shop is out of stock.' : i.state === 'reserved' || !i.remaining ? 'A guest is paying for it now.' : undefined;
+  return { kind: 'item', id: i.id, name: i.name, image: i.image, total: asTarget ? i.share : i.total, raised: asTarget ? i.raised : i.given, remaining: i.remaining, open: !asTarget || !why, why };
 }
 /** Everything the owner's money page needs: where money is, how much could move, and where it could go. */
 export function moneyMap(e: Env, reg: Row) {
@@ -151,12 +151,16 @@ function shift(e: Env, a: Row, amount: number, to: Spot, reallocationId: string,
 export function settleOrder(e: Env, orderId: string) {
   const o = getOrder(e, orderId); if (!['gift_selected', 'awaiting_contributions', 'fully_funded'].includes(o.status)) return;
   const held = e.db.get("SELECT 1 FROM contributions WHERE order_id=? AND status='pending'", o.id), total = confirmedTotal(e, o.id);
-  if (o.status === 'fully_funded' && total < o.total) { setStatus(e, o, 'awaiting_contributions', 'owner', 'Some contributions were moved'); }
+  if (o.status === 'fully_funded' && total < o.total && total) {
+    // Only one part-paid order can gather money at a time. If another is already doing so, what's left here is freed instead.
+    if (e.db.get("SELECT 1 FROM orders WHERE item_id=? AND id<>? AND is_group=1 AND status IN ('gift_selected','awaiting_contributions')", o.item_id, o.id)) { cancelOrder(e, o.id, 'Some of its money was moved to something else', 'owner', true); return; }
+    setStatus(e, o, 'awaiting_contributions', 'owner', 'Some contributions were moved'); e.db.run('UPDATE orders SET is_group=1 WHERE id=?', o.id);
+  }
   if (!total && !held) cancelOrder(e, o.id, 'Contributions were moved to something else', 'owner');
 }
 const arrived = (e: Env, to: Spot) => {
   if (to.kind === 'goal') return goalReached(e, to.id);
-  const o = e.db.get("SELECT id FROM orders WHERE item_id=? AND status IN ('gift_selected','awaiting_contributions')", to.id); if (o) advance(e, o.id);
+  const o = e.db.get("SELECT id FROM orders WHERE item_id=? AND is_group=1 AND status IN ('gift_selected','awaiting_contributions')", to.id); if (o) advance(e, o.id);
 };
 /** Carries out a confirmed plan: flexible money moves now; for the rest, each person is asked and nothing moves until they agree. */
 export function moveMoney(e: Env, reg: Row, m: MoveRequest, stamp: string, userId: string) {

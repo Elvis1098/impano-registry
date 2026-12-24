@@ -25,9 +25,9 @@ export default function Home() {
       <div className="occ">{TILES.map(([id, label]) => <Link key={id} to={`/create?for=${id}`}><i><Pic src={`/img/s/${OCCASIONS.find((o) => o.id === id)!.cover}.jpg`} /></i><span>{label}</span></Link>)}</div></section>
 
     <section className="band"><div className="wrap"><div className="row between" style={{ marginBottom: 30 }}><h2>What people are asking for</h2><More to="/gifts">Browse all gifts</More></div>
-      <div className="grid is-4">{(popular.data ?? []).slice(0, 8).map((p) => <ProductCard key={p.id} p={p} />)}{!popular.data && Array.from({ length: 8 }, (_, i) => <div key={i} className="sk sk-card" />)}</div></div></section>
+      <div className="grid is-4">{(popular.data ?? []).slice(0, 4).map((p) => <ProductCard key={p.id} p={p} />)}{!popular.data && Array.from({ length: 4 }, (_, i) => <div key={i} className="sk sk-card" />)}</div></div></section>
 
-    <section className="group band"><div className="wrap split"><Pic src="/img/s/groupgift.jpg" alt="A fridge tied with a burgundy ribbon and bow" /><div className="group-copy"><h2>Nobody has to buy the fridge alone</h2><p className="lead">For bigger gifts, everyone gives what they can. The registry shows how much is left, and we order the gift once it’s covered.</p>
+    <section className="group band"><div className="wrap split"><Pic src="/img/s/groupgift.jpg" alt="A fridge tied with a burgundy ribbon and bow" /><div className="group-copy"><h2>Nobody has to buy the fridge alone</h2><p className="lead">Any gift can be shared, from a fridge to a 35,000 RWF basket. Everyone gives what they can, starting at 500 RWF. The registry shows how much is left, and we order the gift once it’s covered.</p>
       <div><ul className="pool">{POOL.map(([n, a]) => <li key={n}><span>{n}</span><strong>{rwf(a)}</strong></li>)}</ul><div style={{ marginTop: 18 }}><Weave value={raised} total={total} tall label="Example fridge fund" /></div><p className="pool-end"><strong>{rwf(raised)} raised</strong><span>{rwf(total - raised)} to go</span></p></div>
       <p style={{ color: '#cfdacb' }}>An example. Guests see the total, but only the registry owner sees who gave what.</p><More to="/help#group">What if it isn’t reached?</More></div></div></section>
 

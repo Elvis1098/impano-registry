@@ -48,6 +48,11 @@ export const limit = (_e: Env, name: string, max: number, windowMs: number): Mid
   if (hits.size > 20000) hits.clear();
   await next();
 };
+/** Counts failures only, so guessing is slowed without getting in the way of people who have the right answer. */
+export const misses = (name: string, max: number, windowMs: number) => ({
+  check(key: string) { const k = `${name}:${key}`, list = (hits.get(k) ?? []).filter((t) => t > Date.now() - windowMs); if (list.length >= max) throw new AppError(429, 'slow_down', 'Too many wrong attempts. Please wait a few minutes and try again.'); },
+  add(key: string) { const k = `${name}:${key}`; hits.set(k, [...(hits.get(k) ?? []).filter((t) => t > Date.now() - windowMs), Date.now()]); },
+});
 /** Rwandan numbers in any common form become +2507…; other countries need their +code. */
 export function normalPhone(s: string): string | null {
   const d = s.replace(/[\s().-]/g, '');

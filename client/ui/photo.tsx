@@ -30,9 +30,9 @@ export function PhotoEditor({ title, value, usual, ratio = '8/5', round, signedI
     {gallery && <div className="stack-s"><h3>{own.data?.length ? 'Your photos and ours' : 'Or choose one of ours'}</h3><div className="thumbs">{choices.map((p, i) => <button key={p} type="button" aria-label={`${own.data?.includes(p) ? 'Your photo' : 'Picture'} ${i + 1}`} aria-pressed={p === shown} onClick={() => take(p)}><Pic src={p} /></button>)}</div></div>}</div></Sheet>;
 }
 /** The compact form control: shows the current picture and opens the editor. */
-export function PhotoField({ label, hint, value, usual, onChange, signedIn, ratio, caption }: { label: string; hint?: string; value: Photo; usual: string; onChange: (p: Photo) => void | Promise<unknown>; signedIn: boolean; ratio?: string; caption?: (p: Photo) => ReactNode }) {
+export function PhotoField({ label, hint, value, usual, onChange, signedIn, ratio, caption, bare }: { bare?: boolean; label: string; hint?: string; value: Photo; usual: string; onChange: (p: Photo) => void | Promise<unknown>; signedIn: boolean; ratio?: string; caption?: (p: Photo) => ReactNode }) {
   const [open, set] = useState(false), src = value.src || usual;
-  return <div className="field"><span className="field-name">{label}</span>{hint && <p className="hint">{hint}</p>}<button type="button" className="photo-field" onClick={() => set(true)}><Pic src={src} pos={value.src ? value.pos : CENTRE} /><span><ImagePlus size={17} />{value.src && value.src !== usual ? 'Change or move photo' : 'Add a photo'}</span></button>
+  return <div className="field">{!bare && <span className="field-name">{label}</span>}{hint && <p className="hint">{hint}</p>}<button type="button" className="photo-field" onClick={() => set(true)}><Pic src={src} pos={value.src ? value.pos : CENTRE} /><span><ImagePlus size={17} />{value.src && value.src !== usual ? 'Change or move photo' : 'Add a photo'}</span></button>
     {open && <PhotoEditor title={label} value={{ src: value.src, pos: value.src ? value.pos : CENTRE }} usual={usual} ratio={ratio} signedIn={signedIn} caption={caption} onSave={onChange} onClose={() => set(false)} />}</div>;
 }
 export function Avatar({ photo, name, size = 44 }: { photo: string; name: string; size?: number }) {

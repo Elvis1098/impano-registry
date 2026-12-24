@@ -13,10 +13,10 @@ export function Console({ items, admin, children }: { items: NavItem[]; admin?: 
   useLayoutEffect(() => { const a = bar.current?.querySelector<HTMLElement>('.active'); if (a) bar.current!.scrollLeft = a.offsetLeft - 60; }, [at]);
   return <><DemoBar /><div className="con"><aside className={`con-nav ${admin ? 'is-admin' : ''}`}><Logo /><nav ref={bar} aria-label={admin ? 'Administration' : 'Shop'}>{items.map((i) => <NavLink key={i.to} to={i.to} end={i.to === '/retailer' || i.to === '/admin'}>{i.icon}{i.label}{!!i.count && <b>{i.count}</b>}</NavLink>)}</nav><div className="who"><span>{session?.user?.name}</span><div style={{ display: 'flex' }}><Notifications /><button className="icon-btn" aria-label="Sign out" onClick={() => { nav("/"); void signOut(); }}><LogOut size={19} /></button></div></div></aside><main className="con-main" id="main">{children ?? <Outlet />}</main></div></>;
 }
-export interface Col<T> { h: string; r?: boolean; lead?: boolean; act?: boolean; v: (x: T) => ReactNode; csv?: (x: T) => string | number }
-export function Table<T extends { id?: string }>({ cols, rows, empty }: { cols: Col<T>[]; rows: T[]; empty: string }) {
-  if (!rows.length) return <Note>{empty}</Note>;
-  return <div className="tbl"><table><thead><tr>{cols.map((c, i) => <th key={i} className={c.r ? 'r' : ''}>{c.h}</th>)}</tr></thead><tbody>{rows.map((x, i) => <tr key={x.id ?? i}>{cols.map((c, j) => <td key={j} data-l={c.h} className={`${c.r ? 'r' : ''} ${c.lead ? 'lead-cell' : ''} ${c.act ? 'act' : ''}`}><div>{c.v(x)}</div></td>)}</tr>)}</tbody></table></div>;
+export interface Col<T> { h: string; r?: boolean; lead?: boolean; act?: boolean; /** Left out for a column that's only in the spreadsheet. */ v?: (x: T) => ReactNode; csv?: (x: T) => string | number }
+export function Table<T extends { id?: string }>({ cols: every, rows, empty }: { cols: Col<T>[]; rows: T[]; empty: string }) {
+  const cols = every.filter((c) => c.v); if (!rows.length) return <Note>{empty}</Note>;
+  return <div className="tbl"><table><thead><tr>{cols.map((c, i) => <th key={i} className={c.r ? 'r' : ''}>{c.h}</th>)}</tr></thead><tbody>{rows.map((x, i) => <tr key={x.id ?? i}>{cols.map((c, j) => <td key={j} data-l={c.h} className={`${c.r ? 'r' : ''} ${c.lead ? 'lead-cell' : ''} ${c.act ? 'act' : ''}`}><div>{c.v!(x)}</div></td>)}</tr>)}</tbody></table></div>;
 }
 export const toCsv = <T,>(cols: Col<T>[], rows: T[]) => { const q = (v: string | number) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s) && typeof v !== 'number') s = `'${s}`; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }; const use = cols.filter((c) => c.csv); return [use.map((c) => q(c.h)).join(','), ...rows.map((x) => use.map((c) => q(c.csv!(x))).join(','))].join('\n'); };
 export function parseCsv(t: string): string[][] {
