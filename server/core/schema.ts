@@ -1,4 +1,18 @@
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
+/**
+ * partner: a product one of our shops sells. external: something on another website, added by its link. custom: anything else, described by the owner.
+ * The last two are bought by guests themselves. If the owner lets people chip in, `goal_id` is the pot that money gathers in (a goal of kind 'gift'),
+ * because there is no shop here to order from: it's spent through the same checked payment as any other goal.
+ */
+const ITEMS = `(
+  id TEXT PRIMARY KEY, registry_id TEXT NOT NULL REFERENCES registries(id), source TEXT NOT NULL CHECK (source IN ('partner','external','custom')),
+  product_id TEXT REFERENCES products(id), name TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', image TEXT NOT NULL DEFAULT '', image_pos TEXT NOT NULL DEFAULT '50 50 1', price INTEGER NOT NULL CHECK (price >= 0),
+  url TEXT, seller TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL DEFAULT 1 CHECK (qty BETWEEN 1 AND 50), priority TEXT NOT NULL DEFAULT 'love',
+  group_enabled INTEGER NOT NULL DEFAULT 0, goal_id TEXT UNIQUE REFERENCES goals(id), note TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','removed')), created_at TEXT NOT NULL,
+  CHECK ((source = 'partner') = (product_id IS NOT NULL)),
+  CHECK (source = 'partner' OR group_enabled = 0), CHECK (source <> 'partner' OR goal_id IS NULL),
+  CHECK (source = 'custom' OR price > 0))`; // 0 means the owner doesn't know what it costs
 const BASE = `
 CREATE TABLE retailers (
   id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, tagline TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '',
@@ -25,18 +39,11 @@ CREATE TABLE registries (
   privacy TEXT NOT NULL CHECK (privacy IN ('public','unlisted','private')), access_code TEXT,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','closed','blocked')),
   shortfall TEXT NOT NULL DEFAULT 'top_up' CHECK (shortfall IN ('top_up','refund')),
-  delivery_name TEXT NOT NULL DEFAULT '', delivery_phone TEXT NOT NULL DEFAULT '', delivery_area TEXT NOT NULL DEFAULT '', delivery_notes TEXT NOT NULL DEFAULT '',
+  delivery_name TEXT NOT NULL DEFAULT '', delivery_phone TEXT NOT NULL DEFAULT '', delivery_area TEXT NOT NULL DEFAULT '', delivery_notes TEXT NOT NULL DEFAULT '', handover TEXT NOT NULL DEFAULT '',
   views INTEGER NOT NULL DEFAULT 0, shares INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
   CHECK (privacy <> 'private' OR access_code IS NOT NULL));
 CREATE INDEX registries_by_owner ON registries(owner_id);
-CREATE TABLE registry_items (
-  id TEXT PRIMARY KEY, registry_id TEXT NOT NULL REFERENCES registries(id), source TEXT NOT NULL CHECK (source IN ('partner','external')),
-  product_id TEXT REFERENCES products(id), name TEXT NOT NULL, image TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL CHECK (price > 0),
-  url TEXT, seller TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL DEFAULT 1 CHECK (qty BETWEEN 1 AND 50), priority TEXT NOT NULL DEFAULT 'love',
-  group_enabled INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','removed')), created_at TEXT NOT NULL,
-  CHECK ((source = 'partner') = (product_id IS NOT NULL)),
-  CHECK (source = 'partner' OR group_enabled = 0));
+CREATE TABLE registry_items ${ITEMS};
 CREATE INDEX items_by_registry ON registry_items(registry_id, status);
 CREATE TABLE orders (
   id TEXT PRIMARY KEY, number TEXT UNIQUE NOT NULL, registry_id TEXT NOT NULL REFERENCES registries(id), item_id TEXT NOT NULL REFERENCES registry_items(id),
@@ -170,16 +177,29 @@ PRAGMA user_version = 2;
  * An order that went back to collecting gathers part-gifts too, whoever started it.
  */
 const TO_V3 = "UPDATE registry_items SET group_enabled=1 WHERE source='partner' AND group_enabled=0 AND (qty>1 OR price<100000);\n  UPDATE orders SET is_group=1 WHERE is_group=0 AND status='awaiting_contributions'";
+/** v4: gifts an owner describes themselves, and pots for gifts no partner shop sells. */
+const TO_V4 = `
+ALTER TABLE registries ADD COLUMN handover TEXT NOT NULL DEFAULT '';
+CREATE TABLE new_registry_items ${ITEMS};
+INSERT INTO new_registry_items (id,registry_id,source,product_id,name,image,price,url,seller,qty,priority,group_enabled,note,position,status,created_at)
+  SELECT id,registry_id,source,product_id,name,image,price,url,seller,qty,priority,group_enabled,note,position,status,created_at FROM registry_items;
+DROP TABLE registry_items; ALTER TABLE new_registry_items RENAME TO registry_items;
+CREATE INDEX items_by_registry ON registry_items(registry_id, status);
+PRAGMA user_version = 4;
+`;
 export function migrate(db: { exec(s: string): void; get<T>(s: string): T | undefined }) {
   let v = db.get<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0;
   if (v === 0) { db.exec(SCHEMA); db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`); return true; }
-  if (v === 1) {
+  // Rebuilding a table others point at needs the checks off, so each rebuild proves its references before it's kept.
+  const rebuild = (to: number, sql: string) => {
     db.exec('PRAGMA foreign_keys=OFF');
-    try { db.exec(`BEGIN;${TO_V2}`); const bad = db.get('PRAGMA foreign_key_check'); if (bad) throw new Error('The upgrade to v2 left a broken reference.'); db.exec('COMMIT'); }
+    try { db.exec(`BEGIN;${sql}`); const bad = db.get('PRAGMA foreign_key_check'); if (bad) throw new Error(`The upgrade to v${to} left a broken reference.`); db.exec('COMMIT'); }
     catch (x) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw x; } finally { db.exec('PRAGMA foreign_keys=ON'); }
-    v = 2;
-  }
-  if (v === 2) { db.exec(`BEGIN;${TO_V3};PRAGMA user_version = 3;COMMIT`); return false; }
+    v = to;
+  };
+  if (v === 1) rebuild(2, TO_V2);
+  if (v === 2) { db.exec(`BEGIN;${TO_V3};PRAGMA user_version = 3;COMMIT`); v = 3; }
+  if (v === 3) rebuild(4, TO_V4);
   if (v !== SCHEMA_VERSION) throw new Error(`Database is at schema v${v}; this build expects v${SCHEMA_VERSION}.`);
   return false;
 }

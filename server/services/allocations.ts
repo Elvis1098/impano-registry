@@ -19,6 +19,8 @@ import { advance, cancelOrder, confirmedTotal, getOrder, setStatus } from './ord
 
 export type Spot = { kind: 'item' | 'goal' | 'waiting'; id: string };
 /** Money that has arrived and not gone back. "Spent" means the shop delivered, or a goal's payee was paid. */
+/** True for money in the pot behind a gift, which counts as a gift wherever gifts and goals are added up. */
+export const POT = "EXISTS (SELECT 1 FROM goals pot WHERE pot.id=a.goal_id AND pot.kind='gift')";
 export const LIVE = "('active','spent')";
 const FUND = { item: 'gift_funds', goal: 'goal_funds', waiting: 'waiting_funds' } as const;
 export const fundOf = (a: Row) => FUND[a.kind as Spot['kind']];
@@ -75,17 +77,17 @@ function movableAt(e: Env, registryId: string, from: Spot): Row[] {
   return e.db.all(`SELECT a.*, c.preference, c.name, c.anonymous, c.token, EXISTS (SELECT 1 FROM reallocation_parts q WHERE q.allocation_id=a.id AND q.decision='waiting') asked
     FROM allocations a JOIN contributions c ON c.id=a.contribution_id LEFT JOIN orders o ON o.id=a.order_id WHERE a.registry_id=? AND a.kind=? AND a.status='active' AND ${where} ORDER BY c.confirmed_at, a.created_at, a.id`, registryId, from.kind, from.id);
 }
-interface Place { kind: Spot['kind']; id: string; name: string; image: string; total: number; raised: number; remaining: number; open: boolean; why?: string }
+interface Place { kind: Spot['kind']; id: string; name: string; image: string; total: number; raised: number; remaining: number; open: boolean; why?: string; /** A pot behind a gift, which people know as that gift. */ gift?: boolean }
 /** A gift or goal as somewhere money can come from or go to. */
 function place(e: Env, reg: Row, s: Spot, asTarget: boolean): Place {
   if (s.kind === 'waiting') return { kind: 'waiting', id: '', name: 'Waiting for a new home', image: '', total: 0, raised: movableAt(e, reg.id, s).reduce((n, a) => n + a.amount, 0), remaining: 0, open: !asTarget };
   if (s.kind === 'goal') {
     const g = goalView(e, reg.id, s.id);
-    const why = g.visibility === 'private' ? 'Only goals shown on your registry can receive it, so that givers can see where it went.' : g.state !== 'open' ? 'This goal isn’t collecting.' : undefined;
-    return { kind: 'goal', id: g.id, name: g.title, image: g.image, total: g.target, raised: g.raised, remaining: g.remaining, open: !asTarget || !why, why };
+    const why = g.visibility === 'private' ? 'Only goals shown on your registry can receive it, so that givers can see where it went.' : g.state !== 'open' ? (g.kind === 'gift' ? 'It isn’t collecting money.' : 'This goal isn’t collecting.') : undefined;
+    return { kind: 'goal', id: g.id, name: g.title, image: g.image, total: g.target, raised: g.raised, remaining: g.remaining, open: !asTarget || !why, why, gift: g.kind === 'gift' };
   }
   const i = getItem(e, reg.id, s.id);
-  const why = i.source === 'external' ? 'Guests buy this one from another website.' : i.state === 'gifted' ? 'It’s already fully funded.' : i.state === 'unavailable' ? 'The shop is out of stock.' : i.state === 'reserved' || !i.remaining ? 'A guest is paying for it now.' : undefined;
+  const why = i.source !== 'partner' ? 'Guests buy this one themselves.' : i.state === 'gifted' ? 'It’s already fully funded.' : i.state === 'unavailable' ? 'The shop is out of stock.' : i.state === 'reserved' || !i.remaining ? 'A guest is paying for it now.' : undefined;
   return { kind: 'item', id: i.id, name: i.name, image: i.image, total: asTarget ? i.share : i.total, raised: asTarget ? i.raised : i.given, remaining: i.remaining, open: !asTarget || !why, why };
 }
 /** Everything the owner's money page needs: where money is, how much could move, and where it could go. */
@@ -101,15 +103,15 @@ export function moneyMap(e: Env, reg: Row) {
     const split = e.db.all<{ preference: string; n: number }>(`SELECT c.preference, sum(a.amount) n FROM allocations a JOIN contributions c ON c.id=a.contribution_id WHERE a.registry_id=? AND a.kind=? AND a.status IN ${LIVE} AND ifnull(a.item_id,ifnull(a.goal_id,''))=? GROUP BY 1`, reg.id, s.kind, s.id);
     return { ...p, flexible: split.find((x) => x.preference === 'flexible')?.n ?? 0, specific: split.find((x) => x.preference === 'specific')?.n ?? 0,
       canMove: sum((a) => a.preference === 'flexible'), canAsk: sum((a) => a.preference === 'specific' && !a.asked), askPeople: new Set(can.filter((a) => a.preference === 'specific' && !a.asked).map((a) => a.contribution_id)).size, asked: sum((a) => a.preference === 'specific' && !!a.asked) };
-  }).filter((p) => p.kind === 'goal' || p.raised > 0);
+  }).filter((p) => (p.kind === 'goal' && !p.gift) || p.raised > 0);
   const targets = [
     ...e.db.all("SELECT id FROM registry_items WHERE registry_id=? AND status='active' AND source='partner'", reg.id).map((x) => place(e, reg, { kind: 'item', id: x.id }, true)),
-    ...e.db.all("SELECT id FROM goals WHERE registry_id=? AND status='active'", reg.id).map((x) => place(e, reg, { kind: 'goal', id: x.id }, true)),
+    ...e.db.all("SELECT id FROM goals g WHERE registry_id=? AND (status='active' AND kind<>'gift' OR EXISTS (SELECT 1 FROM registry_items i WHERE i.goal_id=g.id AND i.status='active' AND g.status='active'))", reg.id).map((x) => place(e, reg, { kind: 'goal', id: x.id }, true)),
   ];
   const by = e.db.get<{ u: string | null }>("SELECT min(use_by) u FROM allocations WHERE registry_id=? AND kind='waiting' AND status='active'", reg.id)!.u;
   return {
     totals: { contributed: e.db.get<{ n: number }>("SELECT coalesce(sum(amount),0) n FROM contributions WHERE registry_id=? AND status IN ('confirmed','refund_due','refunded')", reg.id)!.n,
-      gifts: total(`a.kind='item' AND a.status IN ${LIVE}`), goals: total(`a.kind='goal' AND a.status IN ${LIVE}`), waiting: total("a.kind='waiting' AND a.status='active'"), refunding: total("a.status='refund_due'"), refunded: total("a.status='refunded'"),
+      gifts: total(`(a.kind='item' OR ${POT}) AND a.status IN ${LIVE}`), goals: total(`a.kind='goal' AND NOT ${POT} AND a.status IN ${LIVE}`), waiting: total("a.kind='waiting' AND a.status='active'"), refunding: total("a.status='refund_due'"), refunded: total("a.status='refunded'"),
       flexible: total(`c.preference='flexible' AND a.status IN ${LIVE}`), specific: total(`c.preference='specific' AND a.status IN ${LIVE}`), canMove: sources.reduce((n, s) => n + s.canMove, 0) },
     waitingUntil: by, sources, targets: targets.filter((t) => t.open), closedTargets: targets.filter((t) => !t.open).map((t) => ({ name: t.name, why: t.why })), moves: moves(e, reg.id), contributions: ownerContributions(e, reg.id),
   };
@@ -253,7 +255,7 @@ function moves(e: Env, registryId: string) {
 }
 /** Where the money from one contribution is now, in plain terms. */
 export function whereabouts(e: Env, contributionId: string) {
-  return e.db.all(`SELECT a.kind, a.status, a.amount, a.use_by useBy, a.item_id itemId, a.goal_id goalId, coalesce(i.name,g.title,'Waiting for a new home') name, o.status orderStatus, o.number orderNumber, y.status payoutStatus, y.payee
+  return e.db.all(`SELECT a.kind, a.status, a.amount, a.use_by useBy, a.item_id itemId, a.goal_id goalId, g.kind='gift' pot, coalesce(i.name,g.title,'Waiting for a new home') name, o.status orderStatus, o.number orderNumber, y.status payoutStatus, y.payee
     FROM allocations a LEFT JOIN registry_items i ON i.id=a.item_id LEFT JOIN goals g ON g.id=a.goal_id LEFT JOIN orders o ON o.id=a.order_id LEFT JOIN goal_payouts y ON y.id=a.payout_id
     WHERE a.contribution_id=? AND a.status NOT IN ('split','moved') ORDER BY a.created_at`, contributionId);
 }

@@ -84,6 +84,15 @@ export const MIN_CONTRIBUTION = 500;
 export const MIN_GOAL_CONTRIBUTION = 500;
 /** A few round amounts that make sense for what's left: 5,000 is a good part of a basket, and 50,000 of a fridge. */
 export const partAmounts = (left: number, n = 3) => [500, 1000, 2000, 5000, 10000, 20000, 50000].filter((x) => x <= left * 0.6).slice(-n);
+/** Below this, a gift that guests buy themselves isn't worth collecting for. */
+export const MIN_POT = 1000;
+/** The four kinds of thing a registry can hold. Said the same way everywhere, because each is given differently. */
+export const SOURCES = {
+  partner: { label: 'From an Impano shop', short: 'Impano shop', how: 'Pay here. The shop delivers it.' },
+  external: { label: 'From another website', short: 'Another website', how: 'You buy it there yourself.' },
+  custom: { label: 'Their own request', short: 'Own request', how: 'You find it and buy it yourself.' },
+  goal: { label: 'A goal', short: 'Goal', how: 'Give any amount towards it.' },
+} as const;
 export const MAX_GOALS = 10;
 /** How long someone has to answer before we treat silence as "no". */
 export const CONSENT_DAYS = 14;

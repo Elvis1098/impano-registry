@@ -233,10 +233,42 @@ def highchair():
     for s in (-1, 1):
         tube([(s*.24, -.26, 0), (s*.19, -.12, .5)], .016, W); tube([(s*.24, .28, 0), (s*.19, .15, .5), (s*.18, .21, .88)], .016, W); tube([(s*.225, -.2, .22), (s*.225, .22, .22)], .011, W); tube([(s*.195, -.2, .67), (s*.19, .17, .67)], .013, W)
     tube([(-.225, -.2, .22), (.225, -.2, .22)], .013, W); box(.38, .34, .022, (0, .02, .49), W, .009); soft(.34, .3, .05, (0, .03, .51), C, .4, .004, 1); soft(.33, .05, .32, (0, .165, .55), C, .4, .004, 2, (-.16, 0, 0)); box(.46, .26, .02, (0, -.19, .68), mat('#f1eee8', .35), .009, seg=5)
+def football():
+    """A truncated icosahedron, each panel puffed up between its seams."""
+    bm = bmesh.new(); bmesh.ops.create_icosphere(bm, subdivisions=1, radius=1); bmesh.ops.bevel(bm, geom=list(bm.verts), offset=33.333, offset_type='PERCENT', segments=1, affect='VERTICES')
+    faces = [[v.co.normalized() for v in f.verts] for f in bm.faces]; bm.free(); R = .11; N = 9
+    turn = Matrix.Rotation(.35, 3, 'X') @ Matrix.Rotation(.5, 3, 'Z')
+    for f in faces:
+        c = sum(f, Vector()).normalized(); V, F = [], []
+        for k in range(len(f)):
+            a, b = f[k], f[(k+1) % len(f)]; o = len(V); at = {}
+            for i in range(N+1):
+                for j in range(N+1-i):
+                    u, w = i/N, j/N; p = (c*(1-u-w)+a*u+b*w).normalized(); e = u+w; at[i, j] = len(V); V.append(turn @ (p*R*(1-.045*max(0, (e-.82)/.18)**2)))
+            for i in range(N):
+                for j in range(N-i):
+                    F.append((at[i, j], at[i+1, j], at[i, j+1]))
+                    if i+j < N-1: F.append((at[i+1, j], at[i+1, j+1], at[i, j+1]))
+        me = bpy.data.meshes.new('p'); me.from_pydata([v+Vector((0, 0, R)) for v in V], [], F); obj(me, mat('#5c1f28' if len(f) == 5 else '#f4eee4', .42, coat=.25, bump=.08, bscale=900))
+def igisoro():
+    """The four-row board game, carved from one piece, with its seeds."""
+    b = box(.62, .33, .07, (0, 0, .004), mat('#8a5230', .5, wood=True, coat=.15), .02); cut = []
+    for r in range(4):
+        for c in range(8):
+            x, y = -.259+c*.074, -.114+r*.076; bpy.ops.mesh.primitive_uv_sphere_add(radius=.031, location=(x, y, .078), segments=32, ring_count=16); cut.append(bpy.context.object)
+    with bpy.context.temp_override(active_object=cut[0], selected_editable_objects=cut, selected_objects=cut): bpy.ops.object.join()
+    k = cut[0]; m = b.modifiers.new('b', 'BOOLEAN'); m.object = k; m.operation = 'DIFFERENCE'; m.solver = 'EXACT'; k.hide_render = True; k['set'] = 1
+    random.seed(3)
+    for r in range(4):
+        for c in range(8):
+            for n in range(random.choice([0, 2, 2, 3, 4, 1])):
+                a = n*2.2+r; q = .0085 if n < 3 else 0; sphere(.0075, (-.259+c*.074+q*math.cos(a), -.114+r*.076+q*math.sin(a), .0545 if n < 3 else .066), mat('#7d8078', .35), (1, .9, .85))
+    image('mat', np.stack([np.where((np.add.outer(np.arange(512)//8, np.arange(768)//24) % 2) == 0, a, a*.9)*(np.where((np.arange(768) % 192) < 26, k, 1))[None, :] for a, k in zip(rgb('#e2cfa2'), (.62, .32, .32))], -1)); plane(.95, .62, (0, 0, .001), mat('#ffffff', .9, img='mat', bump=.2, bscale=300), thick=.003)
 CAT = dict(fridge=(fridge, 'sage', {}), washer=(washer, 'clay', {}), cooker=(cooker, 'sand', dict(pitch=18)), tv=(tv, 'blush', dict(yaw=-14, pitch=6, margin=1.12)), microwave=(microwave, 'sage', dict(yaw=-26)),
  blender=(blender_, 'blush', {}), kettle=(kettle, 'sand', dict(yaw=8, pitch=10)), pots=(pots, 'clay', dict(pitch=22)), dinner=(dinner, 'sand', dict(pitch=24)), glasses=(glasses, 'blush', dict(pitch=20)),
  linen=(linen, 'sage', dict(yaw=-28, pitch=14)), towels=(towels, 'sand', dict(yaw=-28, pitch=14)), basket=(basket, 'clay', {}), lamp=(lamp, 'sage', dict(pitch=5)), rug=(rug, 'sand', dict(yaw=-28, pitch=38, margin=.98)),
  imigongo=(imigongo_art, 'blush', dict(yaw=-16, pitch=6)), armchair=(armchair, 'clay', dict(yaw=-32)), coffeetable=(coffeetable, 'sage', dict(pitch=18)), cot=(cot, 'blush', dict(yaw=-30, pitch=20)), rings=(rings, 'sage', dict(pitch=16)),
  babyblanket=(babyblanket, 'sand', dict(yaw=-22, pitch=18)), headphones=(headphones, 'clay', dict(yaw=-38, pitch=10)), coffee=(coffee, 'sage', dict(yaw=-10, pitch=14)), suitcase=(suitcase, 'sand', dict(yaw=-32)), vase=(vase, 'blush', dict(yaw=-12, pitch=8)),
+ football=(football, 'sage', dict(yaw=0, pitch=16, margin=1.5)), igisoro=(igisoro, 'clay', dict(yaw=-24, pitch=34, margin=1.02)),
  laptop=(laptop, 'sand', dict(yaw=-24, pitch=20)), mirror=(mirror, 'clay', dict(yaw=-18, pitch=5)), airfryer=(airfryer, 'blush', dict(yaw=-24, pitch=12)), highchair=(highchair, 'sage', dict(yaw=-32, pitch=12)))
 BG = dict(sage='#c9d1c1', clay='#dcb7a2', sand='#e8dcc6', blush='#edd3c7')

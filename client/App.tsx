@@ -42,6 +42,6 @@ export default function App() {
     <Route element={<Shell />}><Route path="r/:slug/give/:gift" element={<Give />} /><Route path="create" element={<Create />} /><Route path="login" element={<AuthPage mode="login" />} /><Route path="signup" element={<AuthPage mode="signup" />} /></Route>
     <Route path="sandbox/:ref" element={<Sandbox />} />
     <Route path="retailer" element={<Only role="retailer"><ShopLayout /></Only>}><Route index element={<ShopToday />} /><Route path="orders" element={<ShopOrders />} /><Route path="products" element={<ShopProducts />} /><Route path="sales" element={<ShopSales />} /></Route>
-    <Route path="admin" element={<Only role="admin"><AdminLayout /></Only>}><Route index element={<AdminOverview />} />{['orders', 'goals', 'goal-payments', 'moves', 'messages', 'payments', 'refunds', 'disputes', 'registries', 'products', 'users', 'activity'].map((v) => <Route key={v} path={v} element={<AdminList key={v} view={v} />} />)}<Route path="retailers" element={<AdminShops />} /><Route path="commissions" element={<AdminCommission />} /></Route>
+    <Route path="admin" element={<Only role="admin"><AdminLayout /></Only>}><Route index element={<AdminOverview />} />{['orders', 'goals', 'requests', 'goal-payments', 'moves', 'messages', 'payments', 'refunds', 'disputes', 'registries', 'products', 'users', 'activity'].map((v) => <Route key={v} path={v} element={<AdminList key={v} view={v} />} />)}<Route path="retailers" element={<AdminShops />} /><Route path="commissions" element={<AdminCommission />} /></Route>
   </Routes></>;
 }

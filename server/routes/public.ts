@@ -57,34 +57,37 @@ export function publicRoutes(e: Env) {
   });
   const input = (c: C, b: z.output<typeof gift>) => { const phone = normalPhone(b.phone) ?? ''; return { ...b, phone, reach: phone || b.reach || b.contact, contact: b.anonymous ? '' : b.contact, userId: c.get('user')?.id ?? null }; };
   r.post('/r/:slug/items/:id/gift', limit(e, 'gift', 20, 60_000), async (c) => { const g = open(c), b = await body(c, gift); return c.json(await startGift(e, g, c.req.param('id'), input(c, b)), 201); });
+  // The pot behind a gift is given to through the gift, so it has no page or checkout of its own.
+  const shown = (v: ReturnType<typeof goalView>) => { if (v.kind === 'gift') throw notFound('That goal'); return v; };
   /** A goal's own page. Private goals aren't listed anywhere, so knowing the address is what lets someone in. */
   r.get('/r/:slug/goals/:id', limit(e, 'registry', 120, 60_000), (c) => {
-    const g = open(c); sweep(e); const v = goalView(e, g.id, c.req.param('id')), avatar = e.db.get('SELECT photo FROM users WHERE id=?', g.owner_id)!.photo;
+    const g = open(c); sweep(e); const v = shown(goalView(e, g.id, c.req.param('id'))), avatar = e.db.get('SELECT photo FROM users WHERE id=?', g.owner_id)!.photo;
     return c.json({ goal: v, updates: goalUpdates(e, v.id), registry: { slug: g.slug, title: g.title, hosts: g.hosts, status: g.status, privacy: g.privacy, avatar }, mine: c.get('user')?.id === g.owner_id, id: c.get('user')?.id === g.owner_id ? g.id : undefined,
       wishes: e.db.all("SELECT name, anonymous, message, confirmed_at at FROM contributions WHERE goal_id=? AND status='confirmed' AND message<>'' ORDER BY confirmed_at DESC LIMIT 40", v.id).map((w) => ({ name: w.anonymous ? null : w.name, message: w.message, at: w.at })) });
   });
-  r.post('/r/:slug/goals/:id/give', limit(e, 'gift', 20, 60_000), async (c) => { const g = open(c), b = await body(c, gift); return c.json(await startGoalGift(e, g, c.req.param('id'), input(c, b)), 201); });
+  r.post('/r/:slug/goals/:id/give', limit(e, 'gift', 20, 60_000), async (c) => { const g = open(c), b = await body(c, gift); shown(goalView(e, g.id, c.req.param('id'))); return c.json(await startGoalGift(e, g, c.req.param('id'), input(c, b)), 201); });
 
-  // External gifts: guests buy elsewhere, so all we can do is stop two people buying the same thing.
+  // Gifts no partner shop sells: guests buy them themselves, so all we can do is stop two people buying the same thing.
   r.post('/r/:slug/items/:id/claim', limit(e, 'gift', 20, 60_000), async (c) => {
     const g = open(c), b = await body(c, z.object({ name: text(80, 'Tell them who it’s from.'), contact: phoneOpt.default(''), anonymous: z.boolean().default(false), message: text(400).default('') }));
     if (g.status !== 'active') throw conflict('This registry is no longer taking gifts.');
     const token = rid(26);
     e.db.tx(() => {
       const it = getItem(e, g.id, c.req.param('id'));
-      if (it.source !== 'external') throw conflict('This gift is bought on Impano.');
+      if (it.source === 'partner') throw conflict('This gift is bought on Impano.');
+      if (it.raised || it.held) throw conflict('People have started giving towards this one, so it can’t be bought separately. You can still add to it.', 'gone');
       if (it.state !== 'available') throw conflict('Someone else has just reserved this gift.', 'gone');
       e.db.run('INSERT INTO external_claims VALUES (?,?,?,?,?,?,?,?,?,?,?)', `cl_${rid()}`, token, it.id, g.id, b.name, b.contact, b.anonymous ? 1 : 0, b.message, 'reserved', null, iso(e));
-      notify(e, g.owner_id, `${b.anonymous ? 'Someone' : b.name} reserved ${it.name}`, 'They’ll buy it directly from the other shop.', `/me/r/${g.id}`);
+      notify(e, g.owner_id, `${b.anonymous ? 'Someone' : b.name} reserved ${it.name}`, 'They’ll buy it themselves and get it to you.', `/me/r/${g.id}`);
     });
     return c.json({ token }, 201);
   });
-  const claim = (t: string) => { const x = e.db.get('SELECT c.*, i.name item, i.image, i.url, i.seller, i.price, r.slug, r.title, r.hosts, r.owner_id FROM external_claims c JOIN registry_items i ON i.id=c.item_id JOIN registries r ON r.id=c.registry_id WHERE c.token=?', t); if (!x) throw notFound('That reservation'); return x; };
-  r.get('/claims/:token', (c) => { const x = claim(c.req.param('token')); return c.json({ item: x.item, image: x.image, url: x.url, seller: x.seller, price: x.price, slug: x.slug, title: x.title, hosts: x.hosts, status: x.status, name: x.name }); });
+  const claim = (t: string) => { const x = e.db.get('SELECT c.*, i.name item, i.image, i.image_pos, i.url, i.seller, i.price, i.qty, i.about, i.note, i.source, r.handover, r.slug, r.title, r.hosts, r.owner_id FROM external_claims c JOIN registry_items i ON i.id=c.item_id JOIN registries r ON r.id=c.registry_id WHERE c.token=?', t); if (!x) throw notFound('That reservation'); return x; };
+  r.get('/claims/:token', (c) => { const x = claim(c.req.param('token')); return c.json({ item: x.item, image: x.image, imagePos: x.image_pos, url: x.url, qty: x.qty, about: x.about, note: x.note, source: x.source, handover: x.handover, seller: x.seller, price: x.price, slug: x.slug, title: x.title, hosts: x.hosts, status: x.status, name: x.name }); });
   r.post('/claims/:token', async (c) => {
     const x = claim(c.req.param('token')), b = await body(c, z.object({ status: z.enum(['bought', 'released']) }));
     if (!e.db.run("UPDATE external_claims SET status=? WHERE id=? AND status='reserved'", b.status, x.id)) throw conflict('This reservation has already been updated.');
-    if (b.status === 'bought') notify(e, x.owner_id, `${x.anonymous ? 'Someone' : x.name} bought ${x.item}`, `From ${x.seller || 'another shop'}`, `/me/r/${x.registry_id}?tab=thanks`);
+    if (b.status === 'bought') notify(e, x.owner_id, `${x.anonymous ? 'Someone' : x.name} bought ${x.item}`, x.seller ? `From ${x.seller}` : 'They’ll get it to you', `/me/r/${x.registry_id}?tab=thanks`);
     return c.json({ ok: true });
   });
 
@@ -92,11 +95,11 @@ export function publicRoutes(e: Env) {
   const receipt = (t: string) => { sweep(e); const x = e.db.get(`SELECT c.*, coalesce(i.name,l.title) item, coalesce(i.image,l.image) image, o.number, o.status o_status, o.total, o.is_group, o.qty, o.hold_reason, r.slug, r.title, r.hosts, r.shortfall, rt.name seller, rt.delivery_note, p.method, p.status p_status, p.failure, p.provider_ref, p.payer_hint
       FROM contributions c LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals l ON l.id=c.goal_id LEFT JOIN orders o ON o.id=c.order_id JOIN registries r ON r.id=c.registry_id LEFT JOIN retailers rt ON rt.id=o.retailer_id JOIN payments p ON p.contribution_id=c.id WHERE c.token=?`, t); if (!x) throw notFound('That receipt'); return x; };
   r.get('/receipts/:token', (c) => {
-    const x = receipt(c.req.param('token')), g = x.goal_id ? e.db.get("SELECT target, status FROM goals WHERE id=?", x.goal_id) : null, where = whereabouts(e, x.id);
+    const x = receipt(c.req.param('token')), g = x.goal_id ? e.db.get("SELECT l.target, l.status, l.kind, i.id item, i.seller FROM goals l LEFT JOIN registry_items i ON i.goal_id=l.id WHERE l.id=?", x.goal_id) : null, where = whereabouts(e, x.id);
     const raised = e.db.get<{ s: number }>(`SELECT coalesce(sum(amount),0) s FROM allocations WHERE ${g ? 'goal_id' : 'order_id'}=? AND status IN ${LIVE}`, g ? x.goal_id : x.order_id)!.s;
     const refunds = e.db.all('SELECT status, reason, amount, completed_at FROM refunds WHERE contribution_id=? ORDER BY created_at', x.id);
     const dispute = e.db.get('SELECT topic, status, resolution FROM disputes WHERE contribution_id=? ORDER BY created_at DESC', x.id);
-    return c.json({ item: x.item, itemId: x.item_id, goalId: x.goal_id, image: x.image, amount: x.amount, qty: x.qty ?? 1, total: g ? g.target : x.total, raised, group: g ? true : !!x.is_group, preference: x.preference, status: x.status, orderNumber: x.number, orderStatus: x.o_status, holdReason: x.hold_reason, holdUntil: x.hold_until, slug: x.slug, title: x.title, hosts: x.hosts, shortfall: x.shortfall, seller: x.seller, deliveryNote: x.delivery_note,
+    return c.json({ item: x.item, itemId: x.item_id ?? g?.item ?? null, goalId: x.goal_id, custom: g?.kind === 'gift', image: x.image, amount: x.amount, qty: x.qty ?? 1, total: g ? g.target : x.total, raised, group: g ? true : !!x.is_group, preference: x.preference, status: x.status, orderNumber: x.number, orderStatus: x.o_status, holdReason: x.hold_reason, holdUntil: x.hold_until, slug: x.slug, title: x.title, hosts: x.hosts, shortfall: x.shortfall, seller: x.seller, deliveryNote: x.delivery_note,
       payment: { method: x.method, status: x.p_status, failure: x.failure, payer: x.payer_hint, resume: x.p_status === 'pending' && e.payments.test ? `/sandbox/${x.provider_ref}` : null }, name: x.name, anonymous: !!x.anonymous, message: x.message, at: x.confirmed_at ?? x.created_at, refunds, dispute: dispute ?? null,
       where, elsewhere: where.some((w) => (x.goal_id ? w.goalId !== x.goal_id : w.itemId !== x.item_id)), question: openQuestion(e, x.id) ?? null, history: trace(e, x.id), notices: e.db.all('SELECT title, body, created_at at FROM notices WHERE contribution_id=? ORDER BY created_at DESC, rowid DESC LIMIT 12', x.id),
       events: x.order_id ? e.db.all('SELECT status, note, created_at at FROM order_events WHERE order_id=? ORDER BY created_at, rowid', x.order_id) : [], payouts: x.goal_id ? e.db.all("SELECT payee, purpose, amount, paid_at at FROM goal_payouts WHERE goal_id=? AND status='paid' ORDER BY paid_at", x.goal_id) : [] });

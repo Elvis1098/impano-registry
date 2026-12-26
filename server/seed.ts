@@ -4,7 +4,7 @@ import { type Env, iso, rid } from './core/env';
 import { hashPassword } from './core/crypto';
 import { type MoveRequest, moveMoney, planMove } from './services/allocations';
 import { applyPaymentEvent, startGift, startGoalGift } from './services/gifting';
-import { addGoal, decidePayout, postUpdate, requestPayout } from './services/goals';
+import { addGoal, syncPot, decidePayout, postUpdate, requestPayout } from './services/goals';
 import { recordPayout } from './services/ledger';
 import { fulfil, cancelOrder } from './services/orders';
 import { notifyAdmins } from './services/notify';
@@ -73,6 +73,9 @@ export async function seedDemo(e: Env) {
   };
   const item = (r: string, k: string, o: { pri?: string; group?: boolean; qty?: number; note?: string } = {}) => { const id = `it_${rid()}`, p = e.db.get('SELECT p.*, t.name seller FROM products p JOIN retailers t ON t.id=p.retailer_id WHERE p.id=?', P[k]!)!; e.db.run('INSERT INTO registry_items (id,registry_id,source,product_id,name,image,price,seller,qty,priority,group_enabled,note,position,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, r, 'partner', p.id, p.name, p.image, p.price, p.seller, o.qty ?? 1, o.pri ?? 'love', o.group === false ? 0 : 1, o.note ?? '', 0, iso(e)); return id; };
   const ext = (r: string, name: string, price: number, url: string, seller: string, note = '') => { const id = `it_${rid()}`; e.db.run("INSERT INTO registry_items (id,registry_id,source,name,price,url,seller,priority,note,created_at) VALUES (?,?,'external',?,?,?,?,'nice',?,?)", id, r, name, price, url, seller, note, iso(e)); return id; };
+  /** Something no shop here sells, as its owner describes it. */
+  const own = (r: string, name: string, o: { about: string; price?: number; seller?: string; note?: string; pic?: string; group?: boolean; pri?: string }) => { const id = `it_${rid()}`, image = o.pic ? `/img/p/${o.pic}.jpg` : '', pot = syncPot(e, r, { goalId: null, name, image, imagePos: '50 50 1', total: o.price ?? 0, on: !!o.group });
+    e.db.run("INSERT INTO registry_items (id,registry_id,source,name,about,image,price,seller,priority,goal_id,note,created_at) VALUES (?,?,'custom',?,?,?,?,?,?,?,?,?)", id, r, name, o.about, image, o.price ?? 0, o.seller ?? '', o.pri ?? 'love', pot, o.note ?? '', iso(e)); return id; };
   const give = async (r: string, it: string, name: string, d: number, o: { amount?: number; msg?: string; anon?: boolean; method?: string; outcome?: 'failed'; thanked?: boolean; pref?: 'flexible' | 'specific' } = {}) => {
     day(d); const g = e.db.get('SELECT * FROM registries WHERE id=?', r)!;
     const x = await (it.startsWith('gl_') ? startGoalGift : startGift)(e, g, it, { preference: o.pref ?? (o.amount ? 'flexible' : 'specific'), reach: `+2507880003${String(ph).slice(-2)}`, amount: o.amount, qty: 1, name, contact: o.anon ? '' : `+2507880002${String(ph++).slice(-2)}`, anonymous: !!o.anon, message: o.msg ?? '', method: o.method ?? 'momo', phone: o.method === 'card' ? '' : '+250788000321' });
@@ -111,11 +114,14 @@ export async function seedDemo(e: Env) {
   item(w, 'armchair', { note: 'Eric has already chosen its corner.' }); const w5 = item(w, 'dinner'), w6 = item(w, 'microwave'); const w7 = item(w, 'linen'), w8 = item(w, 'imigongo'); const w9 = item(w, 'glasses', { qty: 2, note: 'We’d love two sets.' }); item(w, 'basket', { pri: 'nice' }); item(w, 'lamp', { pri: 'nice' }); item(w, 'laptop', { note: 'One between us, while Eric finishes his master’s.' });
   const w12 = goal(w, 'honeymoon', 'Four nights by Lake Kivu', 'We haven’t had a holiday together yet. Four nights in Karongi, a boat out to the islands, and no wedding planning.', 600000, 45);
   ext(w, 'Cast-iron casserole, 26 cm', 74000, 'https://www.amazon.com/s?k=cast+iron+casserole+26cm', 'amazon.com', 'Any deep colour is lovely.');
+  const w13 = own(w, 'Carved igisoro board', { about: 'Four rows of eight, carved from one piece of jacaranda, with real igisoro seeds. The kind Eric’s grandfather had.', price: 45000, seller: 'the carvers at Huye craft market', note: 'Ask for Jean Bosco. He keeps the good ones at the back.', pic: 'igisoro', group: true });
   await give(w, w1, 'Uncle Théogène', 21, { amount: 200000, msg: 'May your home always have room for one more.', thanked: true }); await give(w, w3, 'Clarisse', 19, { msg: 'So you have no excuse not to invite us.', thanked: true }); ship(w3, 18, ...all);
   await give(w, w1, 'Eric’s team at work', 15, { amount: 300000, msg: 'From all nine of us. Congratulations!' }); await give(w, w5, 'Marie-Louise', 13, { msg: 'With all my love to you both.' }); ship(w5, 5, 'accept', 'dispatch');
   await give(w, w1, 'Divine', 9, { amount: 100000, pref: 'specific' }); await give(w, w2, 'The Kagabo family', 8, { amount: 150000, msg: 'We can’t wait to dance.' }); await give(w, w9, 'Samuel', 7); ship(w9, 6, 'accept');
   await give(w, w1, 'Someone who loves you', 4, { amount: 50000, anon: true, pref: 'specific', msg: 'Be good to each other.' }); await give(w, w2, 'Hervé', 3, { amount: 30000, method: 'airtel' }); await give(w, w6, 'Josiane & Paul', 1, { msg: 'For the nights nobody wants to cook.' });
   await give(w, w7, 'Ange', 10, { amount: 15000 }); await give(w, w7, 'Claudine', 5, { amount: 10000, msg: 'It’s not much, but it comes with a big hug.' }); await give(w, w8, 'Your neighbours', 2, { amount: 45000, msg: 'So the new place feels like home.' });
+  await give(w, w13, 'Grandpa Silas', 7, { amount: 10000, msg: 'Eric still owes me three games.' }); await give(w, w13, 'Fabrice', 2, { amount: 5000 });
+  e.db.run("UPDATE registries SET handover='Bring it to the wedding, or leave it with Eric’s sister at her salon in Remera.' WHERE id=?", w);
   await give(w, w12, 'Eric’s aunties', 11, { amount: 150000, msg: 'Send us a photo of the lake.' }); await give(w, w12, 'Solange', 6, { amount: 60000, pref: 'specific', msg: 'For one very good dinner.' });
   day(12); const m = reg(aline, { slug: 'mamas-sixtieth', occasion: 'birthday', title: 'Mama’s sixtieth', hosts: 'The Uwimana children', story: 'She doesn’t know about this yet, so please don’t mention it to her.', inDays: 61, cover: 'birthday', privacy: 'private', code: 'MAMA60', views: 19, shares: 6 });
   const m1 = item(m, 'cooker', { pri: 'most', note: 'Hers is older than Eric.' }); item(m, 'towels'); item(m, 'coffee');
@@ -131,6 +137,7 @@ export async function seedDemo(e: Env) {
   day(20); const u3 = user('customer', 'Keza Ingabire', 'keza@impano.example');
   const k = reg(u3, { slug: 'keza-turns-30', occasion: 'birthday', title: 'Keza turns 30', hosts: 'Keza', story: 'Dinner at mine, music until the neighbours complain. No presents needed, but a few of you asked.', inDays: 16, cover: 'birthday', area: 'Nyamirambo, Kigali', views: 143, shares: 11 });
   const k1 = item(k, 'headphones', { pri: 'most' }), k2 = item(k, 'suitcase', { pri: 'most', note: 'Zanzibar in March!' }), k3 = item(k, 'coffee'); item(k, 'mirror'); item(k, 'vase', { pri: 'nice' }); const k6 = item(k, 'airfryer');
+  own(k, 'A size 5 football', { about: 'For Sunday mornings. Mine has been stitched twice.', price: 22000, seller: 'the sports shop opposite Nyamirambo stadium', note: 'Any colour.', pic: 'football', group: true }); own(k, 'Kitenge dress, made to measure', { about: 'She has my measurements from last year.', seller: 'Mama Claudine, tailor in Biryogo', note: 'Blue or yellow. She’ll tell you the price for the cloth you choose.', pri: 'nice' });
   await give(k, k3, 'Liliane', 14, { msg: 'Happy birthday, coffee snob.' }); ship(k3, 13, ...all); await give(k, k2, 'Yves', 6, { amount: 30000 }); await give(k, k2, 'Nadine', 5, { amount: 25000, msg: 'Take me with you.' }); await give(k, k1, 'Kevin', 4, { outcome: 'failed' }); await give(k, k6, 'The Friday crew', 2, { msg: '30 looks good on you.' }); ship(k6, 1, 'accept');
 
   day(17); const u4 = user('customer', 'Diane Mukamana', 'diane@impano.example');

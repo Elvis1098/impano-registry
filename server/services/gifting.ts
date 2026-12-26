@@ -9,12 +9,15 @@ import { post } from './ledger';
 import { notify, tell } from './notify';
 
 export interface ItemView {
-  id: string; name: string; image: string; source: 'partner' | 'external'; seller: string; url: string | null; category: string | null; productId: string | null;
+  id: string; name: string; image: string; imagePos: string; source: 'partner' | 'external' | 'custom'; seller: string; url: string | null; category: string | null; productId: string | null;
+  /** 0 when the owner doesn't know. Only a custom gift can say that. */
   price: number; qty: number; total: number;
   /** What part-gifts are adding up to right now (one of them, when several were asked for), and everything ever paid towards the gift. */
   share: number; given: number; priority: string; note: string; group: boolean;
   state: 'available' | 'funding' | 'reserved' | 'unavailable' | 'gifted' | 'claimed';
   raised: number; held: number; remaining: number; left: number; gifted: number; givers: number;
+  /** Where the pot stands, for a gift no partner shop sells that people may chip in for. */
+  pot: { id: string; state: 'open' | 'reached' | 'ended' | 'closed' | 'used' } | null;
   orderStatus: string | null; holdReason: string | null; deliveryNote: string; description: string;
 }
 const OPEN = ['gift_selected', 'awaiting_contributions'];
@@ -53,10 +56,12 @@ export function getItem(e: Env, registryId: string, id: string) {
   return view(e, i);
 }
 function view(e: Env, i: Row): ItemView {
-  const base = { id: i.id, name: i.name, image: i.image, source: i.source, url: i.url, category: i.category ?? null, productId: i.product_id, qty: i.qty, priority: i.priority, note: i.note, deliveryNote: i.delivery_note ?? '', description: i.p_desc ?? '' };
-  if (i.source === 'external') {
-    const c = e.db.get("SELECT status FROM external_claims WHERE item_id=? AND status<>'released'", i.id);
-    return { ...base, seller: i.seller, price: i.price, total: i.price * i.qty, share: i.price * i.qty, given: 0, group: false, state: c ? 'claimed' : 'available', raised: 0, held: 0, remaining: i.price * i.qty, left: c ? 0 : i.qty, gifted: c?.status === 'bought' ? i.qty : 0, givers: 0, orderStatus: null, holdReason: null };
+  const base = { id: i.id, name: i.name, image: i.image, imagePos: i.image_pos, source: i.source, url: i.url, category: i.category ?? null, productId: i.product_id, qty: i.qty, priority: i.priority, note: i.note, deliveryNote: i.delivery_note ?? '', description: i.p_desc ?? i.about, pot: null };
+  if (i.source !== 'partner') {
+    // One guest buys it, or several fill a pot. Whichever starts first closes the other.
+    const c = e.db.get("SELECT status FROM external_claims WHERE item_id=? AND status<>'released'", i.id), g = i.goal_id ? goalView(e, i.registry_id, i.goal_id) : null, total = i.price * i.qty, raised = g?.raised ?? 0, held = g?.held ?? 0;
+    const state: ItemView['state'] = c ? 'claimed' : g && raised && g.state !== 'open' ? 'gifted' : g && !g.remaining && held ? 'reserved' : raised ? 'funding' : 'available', left = state === 'available' && !held ? i.qty : 0;
+    return { ...base, seller: i.seller, price: i.price, total, share: total, given: raised, group: g?.state === 'open' || raised > 0, state, raised, held, remaining: g?.state === 'open' ? g.remaining : 0, left, gifted: c?.status === 'bought' ? i.qty : 0, givers: g?.givers ?? 0, pot: g && { id: g.id, state: g.state }, orderStatus: null, holdReason: null };
   }
   const orders = e.db.all("SELECT * FROM orders WHERE item_id=? AND status NOT IN ('cancelled','refunded') ORDER BY created_at DESC", i.id);
   // Money that has arrived is counted by where it is now; money still being paid, by what it's being paid for.
@@ -91,9 +96,15 @@ export function openOrder(e: Env, reg: Row, it: ItemView, qty = 1, parts = true)
 }
 /** Reserves the gift (or part of it) and opens a payment. The reservation lapses by itself after HOLD_MINUTES. */
 export async function startGift(e: Env, reg: Row, itemId: string, g: GiftInput) {
+  const pot = getItem(e, reg.id, itemId).pot?.id;
+  if (pot) return pay(e, reg, g, () => {
+    const amount = g.amount ?? goalView(e, reg.id, pot).remaining, v = checkGoalGift(e, reg.id, pot, amount);
+    if (g.expect !== undefined && g.expect !== amount) throw conflict(`This has changed since you opened the page. It’s now ${rwf(amount)}.`, 'changed');
+    return { amount, item: null, order: null, goal: pot, what: v.title };
+  });
   return pay(e, reg, g, () => {
     const it = getItem(e, reg.id, itemId);
-    if (it.source !== 'partner') throw conflict('This gift is bought directly from another website.');
+    if (it.source !== 'partner') throw conflict('You buy this gift yourself, so there’s nothing to pay here.');
     if (it.state === 'gifted') throw conflict('Someone has just given this gift. There are others to choose from.', 'gone');
     if (it.state === 'unavailable') throw conflict('The shop is out of stock right now, so we can’t take payment for this gift.', 'gone');
     if (it.state === 'reserved') throw conflict('Another guest is paying for this right now. If they don’t finish, it opens up again within 15 minutes.', 'held');
