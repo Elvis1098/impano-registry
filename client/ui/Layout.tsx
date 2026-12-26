@@ -1,5 +1,5 @@
 import { Bell, Menu, Plus } from 'lucide-react';
-import { type CSSProperties, type ReactNode, useEffect, useState } from 'react';
+import { type CSSProperties, type ReactNode, Suspense, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { BRAND } from '../../shared/brand';
 import { OCCASIONS } from '../../shared/domain';
@@ -11,7 +11,7 @@ import { Button, Mark, Sheet, Skeleton, btn } from './index';
 export const Logo = ({ to = '/' }: { to?: string }) => <Link to={to} className="logo" aria-label={`${BRAND.name} home`}><Mark />{BRAND.name}</Link>;
 export function DemoBar() {
   const { session } = useSession(); if (!session?.demo) return null;
-  return <div className="demo-bar"><div className="wrap"><p>Demonstration with invented people, shops and prices. No real money moves.{host.preview && ' What you create stays in your browser.'}</p>{host.reset && <button className="link" onClick={() => void host.reset!()}>Reset demo</button>}</div></div>;
+  return <div className="demo-bar" role="region" aria-label="About this demonstration"><div className="wrap"><p>Demonstration with invented people, shops and prices. No real money moves.{host.preview && ' What you create stays in your browser.'}</p>{host.reset && <button className="link" onClick={() => void host.reset!()}>Reset demo</button>}</div></div>;
 }
 export function Notifications() {
   const { session, refresh } = useSession(), [open, set] = useState(false), nav = useNavigate();
@@ -33,7 +33,7 @@ export function Shell({ children, tint }: { children?: ReactNode; tint?: string 
       {u && <Notifications />}{u ? <Link className={btn('quiet', 'btn-s only-l')} to={homeFor(u)}>{u.role === 'customer' ? 'My registries' : u.role === 'admin' ? 'Admin' : 'My shop'}</Link> : session && <Link className={btn('quiet', 'btn-s only-l')} to="/login">Sign in</Link>}
       {(!u || u.role === 'customer') && !focus && create}<button className="icon-btn only-s" aria-label="Menu" onClick={() => setMenu(true)}><Menu size={23} /></button>{u && <Button kind="quiet" className="btn-s only-l" onClick={() => { nav("/"); void signOut(); }}>Sign out</Button>}</div></header>
     {menu && <Sheet title="Menu" onClose={() => setMenu(false)}><nav className="menu">{u && <Link to={homeFor(u)}>{u.role === 'customer' ? 'My registries' : 'My dashboard'}</Link>}{u?.role === 'customer' && <Link to="/create">Create a registry</Link>}<Link to="/find">Find a registry</Link><Link to="/gifts">Browse gifts</Link><Link to="/given">Gifts you’ve given</Link><Link to="/help">How it works</Link><Link to="/sell">For shops</Link>{u ? <button onClick={() => { setMenu(false); { nav('/'); void signOut(); }; }}>Sign out</button> : <Link to="/login">Sign in</Link>}</nav></Sheet>}
-    <main id="main">{children ?? <Outlet />}</main></>;
+    <main id="main"><Suspense fallback={<div className="wrap page"><Skeleton n={3} kind="row" /></div>}>{children ?? <Outlet />}</Suspense></main></>;
 }
 export function Footer() {
   return <footer className="foot"><div className="wrap"><div className="foot-main"><div className="stack"><Logo /><p style={{ maxWidth: '34ch' }}>{BRAND.meaning} Made in {BRAND.country}, for every celebration.</p></div>

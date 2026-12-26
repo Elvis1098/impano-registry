@@ -1,6 +1,6 @@
 import fs from 'node:fs'; import path from 'node:path';
 import { serve } from '@hono/node-server'; import { getConnInfo } from '@hono/node-server/conninfo'; import { serveStatic } from '@hono/node-server/serve-static';
-import { Hono } from 'hono'; import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { Hono } from 'hono'; import { compress } from 'hono/compress'; import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { BRAND } from '../../shared/brand'; import { createApi } from '../app'; import type { SessionTransport } from '../core/http'; import { nodeEnv } from './env';
 const env = await nodeEnv(), port = Number(process.env.PORT ?? 4000), proxied = process.env.TRUST_PROXY === '1';
 const NAME = env.secureCookies ? '__Host-impano' : 'impano';
@@ -11,10 +11,11 @@ const session: SessionTransport = {
 };
 const api = createApi(env, session, (c) => (proxied && c.req.header('x-forwarded-for')?.split(',').at(-1)?.trim()) || getConnInfo(c as any).remote.address || 'local');
 const app = new Hono();
+app.use('*', compress());
 app.use('*', async (c, next) => {
   await next();
   c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'strict-origin-when-cross-origin'); c.header('X-Frame-Options', 'DENY');
-  c.header('Content-Security-Policy', "default-src 'self'; img-src 'self' https: data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  c.header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   if (env.secureCookies) c.header('Strict-Transport-Security', 'max-age=31536000');
 });
 app.route('/', api as any);

@@ -2,9 +2,10 @@
 import { HOLD_MINUTES, MIN_CONTRIBUTION, type Preference, rwf } from '../../shared/domain';
 import { AppError, type Env, type Row, conflict, iso, notFound, rid } from '../core/env';
 import type { PaymentEvent } from './payment-provider';
-import { LIVE, allocate, refundAllocation, sweepMoney } from './allocations';
+import { LIVE, allocate, refundAllocation, release, sweepMoney } from './allocations';
 import { checkGoalGift, goalReached, goalView } from './goals';
 import { advance, cancelOrder, setStatus } from './orders';
+import { decideBy, unfinished } from './deadline';
 import { post } from './ledger';
 import { notify, tell } from './notify';
 
@@ -17,7 +18,9 @@ export interface ItemView {
   state: 'available' | 'funding' | 'reserved' | 'unavailable' | 'gifted' | 'claimed';
   raised: number; held: number; remaining: number; left: number; gifted: number; givers: number;
   /** Where the pot stands, for a gift no partner shop sells that people may chip in for. */
-  pot: { id: string; state: 'open' | 'reached' | 'ended' | 'closed' | 'used' } | null;
+  pot: { id: string; state: 'open' | 'reached' | 'ended' | 'closed' | 'used'; topped: number } | null;
+  /** When a part-paid gift is refunded if it's still short. */
+  decideBy: string | null;
   orderStatus: string | null; holdReason: string | null; deliveryNote: string; description: string;
 }
 const OPEN = ['gift_selected', 'awaiting_contributions'];
@@ -26,14 +29,34 @@ const OPEN = ['gift_selected', 'awaiting_contributions'];
 export function sweep(e: Env) {
   const now = iso(e);
   const due = e.db.all("SELECT id, order_id FROM contributions WHERE status='pending' AND hold_until < ?", now);
-  if (!due.length) return sweepMoney(e);
+  if (!due.length) { settleShort(e); return sweepMoney(e); }
   e.db.tx(() => {
     for (const c of due) {
-      e.db.run("UPDATE contributions SET status='expired' WHERE id=?", c.id);
-      e.db.run("UPDATE payments SET status='expired', updated_at=? WHERE contribution_id=? AND status IN ('initiated','pending')", now, c.id);
-      if (c.order_id) releaseIfEmpty(e, c.order_id);
+      letGo(e, c);
     }
-    sweepMoney(e);
+    settleShort(e); sweepMoney(e);
+  });
+}
+/** Frees what an unfinished checkout was holding. If the payment turns out to arrive after all, applyPaymentEvent counts or refunds it. */
+function letGo(e: Env, c: Row) {
+  e.db.run("UPDATE contributions SET status='expired' WHERE id=?", c.id);
+  e.db.run("UPDATE payments SET status='expired', updated_at=? WHERE contribution_id=? AND status IN ('initiated','pending')", iso(e), c.id);
+  if (c.order_id) releaseIfEmpty(e, c.order_id);
+}
+/** The guest changed their mind, or wants to start again with another number. */
+export function cancelPending(e: Env, token: string) {
+  e.db.tx(() => { const c = e.db.get('SELECT * FROM contributions WHERE token=?', token); if (!c) throw notFound('That payment'); if (c.status !== 'pending') throw conflict('This payment has already finished.'); letGo(e, c); });
+}
+const NUDGE_DAYS = 7;
+/** Gifts that never reached their price: the owner is reminded a week before, then everyone is refunded, as they were told at checkout. */
+function settleShort(e: Env) {
+  const all = unfinished(e), today = iso(e).slice(0, 10), soon = iso(e, NUDGE_DAYS * 864e5).slice(0, 10), now = all.filter((x) => x.due <= today), near = all.filter((x) => x.due > today && x.due <= soon); if (!now.length && !near.length) return;
+  e.db.tx(() => {
+    for (const id of new Set(near.map((x) => x.registry_id))) if (e.db.run('UPDATE registries SET nudged_at=? WHERE id=? AND (nudged_at IS NULL OR nudged_at<?)', iso(e), id, iso(e, -30 * 864e5))) notify(e, e.db.get('SELECT owner_id FROM registries WHERE id=?', id)!.owner_id, 'Some shared gifts are still short', 'In a week, people who gave towards them are refunded. Until then you can pay the rest, or move money that’s flexible.', `/me/r/${id}`);
+    for (const x of now) {
+      if (x.order_id) cancelOrder(e, x.order_id, 'The full price wasn’t reached in time', 'system');
+      else for (const a of e.db.all("SELECT * FROM allocations WHERE goal_id=? AND status='active' AND payout_id IS NULL", x.goal_id)) release(e, a, 'The full price wasn’t reached in time', false);
+    }
   });
 }
 function releaseIfEmpty(e: Env, orderId: string) {
@@ -61,7 +84,7 @@ function view(e: Env, i: Row): ItemView {
     // One guest buys it, or several fill a pot. Whichever starts first closes the other.
     const c = e.db.get("SELECT status FROM external_claims WHERE item_id=? AND status<>'released'", i.id), g = i.goal_id ? goalView(e, i.registry_id, i.goal_id) : null, total = i.price * i.qty, raised = g?.raised ?? 0, held = g?.held ?? 0;
     const state: ItemView['state'] = c ? 'claimed' : g && raised && g.state !== 'open' ? 'gifted' : g && !g.remaining && held ? 'reserved' : raised ? 'funding' : 'available', left = state === 'available' && !held ? i.qty : 0;
-    return { ...base, seller: i.seller, price: i.price, total, share: total, given: raised, group: g?.state === 'open' || raised > 0, state, raised, held, remaining: g?.state === 'open' ? g.remaining : 0, left, gifted: c?.status === 'bought' ? i.qty : 0, givers: g?.givers ?? 0, pot: g && { id: g.id, state: g.state }, orderStatus: null, holdReason: null };
+    return { ...base, seller: i.seller, price: i.price, total, share: total, given: raised, group: g?.state === 'open' || raised > 0, state, raised, held, decideBy: g?.decideBy ?? null, remaining: g?.state === 'open' ? g.remaining : 0, left, gifted: c?.status === 'bought' ? i.qty : 0, givers: g?.givers ?? 0, pot: g && { id: g.id, state: g.state, topped: g.topped }, orderStatus: null, holdReason: null };
   }
   const orders = e.db.all("SELECT * FROM orders WHERE item_id=? AND status NOT IN ('cancelled','refunded') ORDER BY created_at DESC", i.id);
   // Money that has arrived is counted by where it is now; money still being paid, by what it's being paid for.
@@ -80,7 +103,7 @@ function view(e: Env, i: Row): ItemView {
   const share = pool ? pool.total : price, remaining = pool ? Math.max(0, share - inPool - held) : !left ? 0 : group ? price : left * price;
   const state: ItemView['state'] = giftedQ >= i.qty ? 'gifted' : !sellable ? 'unavailable' : !remaining && !left ? 'reserved' : inPool > 0 ? 'funding' : 'available';
   const last = orders.find((o) => !OPEN.includes(o.status)) ?? orders[0];
-  return { ...base, seller: i.t_name, price, total, share, given, group, state, raised: state === 'gifted' ? given : inPool, held, remaining, left: Math.min(left, i.stock), gifted: giftedQ,
+  return { ...base, seller: i.t_name, price, total, share, given, group, state, raised: state === 'gifted' ? given : inPool, held, decideBy: pool && inPool ? decideBy(e, 'order', pool.id) : null, remaining, left: Math.min(left, i.stock), gifted: giftedQ,
     givers: sums.filter((x) => x.status === 'confirmed').reduce((s, x) => s + x.n, 0), orderStatus: last?.status ?? null, holdReason: last?.hold_reason ?? null };
 }
 

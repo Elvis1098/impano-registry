@@ -6,7 +6,7 @@ export const OCCASIONS = [
   { id: 'home', label: 'Housewarming', plural: 'Housewarmings', cover: 'home', prompt: 'Our first home in Kacyiru' },
   { id: 'graduation', label: 'Graduation', plural: 'Graduations', cover: 'graduation', prompt: 'Patrick’s graduation' },
   { id: 'anniversary', label: 'Anniversary', plural: 'Anniversaries', cover: 'wedding', prompt: 'Ten years together' },
-  { id: 'milestone', label: 'Personal milestone', plural: 'Personal milestones', cover: 'journey', prompt: 'Keza’s fellowship year' },
+  { id: 'milestone', label: 'Personal milestone', plural: 'Personal milestones', cover: 'graduation', prompt: 'Keza’s fellowship year' },
   { id: 'festive', label: 'Christmas & holidays', plural: 'Christmas & holidays', cover: 'festive', prompt: 'Christmas with the Mugishas' },
   { id: 'wishlist', label: 'Personal wishlist', plural: 'Wishlists', cover: 'shelf', prompt: 'Things I’m wishing for' },
   { id: 'other', label: 'Something else', plural: 'Other occasions', cover: 'hero', prompt: 'Give it a name' },
@@ -61,12 +61,12 @@ export const CENTRE = '50 50 1';
 
 /** Order lifecycle. Transitions are enforced in services/orders.ts. */
 export const ORDER_STATUS = {
-  gift_selected: { label: 'Gift selected', guest: 'Payment started' },
-  awaiting_contributions: { label: 'Awaiting contributions', guest: 'Collecting contributions' },
+  gift_selected: { label: 'Payment started', guest: 'Payment started' },
+  awaiting_contributions: { label: 'Still collecting', guest: 'Collecting contributions' },
   fully_funded: { label: 'Fully funded', guest: 'Fully funded' },
-  awaiting_retailer: { label: 'Awaiting retailer', guest: 'Shop is confirming stock' },
-  placed: { label: 'Order placed', guest: 'Order confirmed by the shop' },
-  dispatched: { label: 'Dispatched', guest: 'On its way' },
+  awaiting_retailer: { label: 'Waiting for the shop', guest: 'Shop is confirming stock' },
+  placed: { label: 'Shop is preparing it', guest: 'Order confirmed by the shop' },
+  dispatched: { label: 'On its way', guest: 'On its way' },
   delivered: { label: 'Delivered', guest: 'Delivered' },
   cancelled: { label: 'Cancelled', guest: 'Cancelled' },
   refunded: { label: 'Refunded', guest: 'Refunded' },
@@ -84,6 +84,8 @@ export const MIN_CONTRIBUTION = 500;
 export const MIN_GOAL_CONTRIBUTION = 500;
 /** A few round amounts that make sense for what's left: 5,000 is a good part of a basket, and 50,000 of a fridge. */
 export const partAmounts = (left: number, n = 3) => [500, 1000, 2000, 5000, 10000, 20000, 50000].filter((x) => x <= left * 0.6).slice(-n);
+/** A shared gift that's still short this long after the event, or after the first person gave when there's no date, is refunded. */
+export const SETTLE_DAYS = 30, SETTLE_DAYS_NO_DATE = 90;
 /** Below this, a gift that guests buy themselves isn't worth collecting for. */
 export const MIN_POT = 1000;
 /** The four kinds of thing a registry can hold. Said the same way everywhere, because each is given differently. */

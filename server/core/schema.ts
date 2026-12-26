@@ -8,11 +8,14 @@ const ITEMS = `(
   id TEXT PRIMARY KEY, registry_id TEXT NOT NULL REFERENCES registries(id), source TEXT NOT NULL CHECK (source IN ('partner','external','custom')),
   product_id TEXT REFERENCES products(id), name TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', image TEXT NOT NULL DEFAULT '', image_pos TEXT NOT NULL DEFAULT '50 50 1', price INTEGER NOT NULL CHECK (price >= 0),
   url TEXT, seller TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL DEFAULT 1 CHECK (qty BETWEEN 1 AND 50), priority TEXT NOT NULL DEFAULT 'love',
-  group_enabled INTEGER NOT NULL DEFAULT 0, goal_id TEXT UNIQUE REFERENCES goals(id), note TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0,
+  group_enabled INTEGER NOT NULL DEFAULT 0, goal_id TEXT UNIQUE REFERENCES goals(id), split_from TEXT, note TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','removed')), created_at TEXT NOT NULL,
   CHECK ((source = 'partner') = (product_id IS NOT NULL)),
   CHECK (source = 'partner' OR group_enabled = 0), CHECK (source <> 'partner' OR goal_id IS NULL),
   CHECK (source = 'custom' OR price > 0))`; // 0 means the owner doesn't know what it costs
+/** Getting back into an account. Until messages can be sent automatically, a person checks each request and sends the link to the contact already on the account. */
+const V4_ALSO = `ALTER TABLE goals ADD COLUMN topped INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE recoveries (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), token_hash TEXT UNIQUE, expires_at TEXT, used_at TEXT, created_at TEXT NOT NULL);`;
 const BASE = `
 CREATE TABLE retailers (
   id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, tagline TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '',
@@ -39,7 +42,7 @@ CREATE TABLE registries (
   privacy TEXT NOT NULL CHECK (privacy IN ('public','unlisted','private')), access_code TEXT,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','closed','blocked')),
   shortfall TEXT NOT NULL DEFAULT 'top_up' CHECK (shortfall IN ('top_up','refund')),
-  delivery_name TEXT NOT NULL DEFAULT '', delivery_phone TEXT NOT NULL DEFAULT '', delivery_area TEXT NOT NULL DEFAULT '', delivery_notes TEXT NOT NULL DEFAULT '', handover TEXT NOT NULL DEFAULT '',
+  delivery_name TEXT NOT NULL DEFAULT '', delivery_phone TEXT NOT NULL DEFAULT '', delivery_area TEXT NOT NULL DEFAULT '', delivery_notes TEXT NOT NULL DEFAULT '', handover TEXT NOT NULL DEFAULT '', nudged_at TEXT,
   views INTEGER NOT NULL DEFAULT 0, shares INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
   CHECK (privacy <> 'private' OR access_code IS NOT NULL));
 CREATE INDEX registries_by_owner ON registries(owner_id);
@@ -145,7 +148,7 @@ CREATE INDEX contributions_by_registry ON contributions(registry_id);
 CREATE INDEX contributions_by_user ON contributions(user_id);
 CREATE INDEX refunds_by_contribution ON refunds(contribution_id);
 `;
-export const SCHEMA = BASE + V2 + Object.entries(REBUILT).map(([n, body]) => `CREATE TABLE ${n} ${body};`).join('\n') + REBUILT_INDEXES;
+export const SCHEMA = BASE + V2 + Object.entries(REBUILT).map(([n, body]) => `CREATE TABLE ${n} ${body};`).join('\n') + REBUILT_INDEXES + V4_ALSO;
 
 /**
  * v1 knew one place for each contribution: the gift it was paid towards. Those people were never asked whether their money
@@ -180,6 +183,8 @@ const TO_V3 = "UPDATE registry_items SET group_enabled=1 WHERE source='partner' 
 /** v4: gifts an owner describes themselves, and pots for gifts no partner shop sells. */
 const TO_V4 = `
 ALTER TABLE registries ADD COLUMN handover TEXT NOT NULL DEFAULT '';
+ALTER TABLE registries ADD COLUMN nudged_at TEXT;
+${V4_ALSO}
 CREATE TABLE new_registry_items ${ITEMS};
 INSERT INTO new_registry_items (id,registry_id,source,product_id,name,image,price,url,seller,qty,priority,group_enabled,note,position,status,created_at)
   SELECT id,registry_id,source,product_id,name,image,price,url,seller,qty,priority,group_enabled,note,position,status,created_at FROM registry_items;

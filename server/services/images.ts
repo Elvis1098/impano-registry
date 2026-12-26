@@ -11,4 +11,13 @@ export async function saveUpload(e: Env, dataUrl: string) {
   if (!mime || bytes.length > MAX) throw new AppError(422, 'bad_image', 'Use a JPG, PNG or WebP photo under 2.5 MB.');
   return e.storage.saveImage(bytes, mime);
 }
-export const okImage = (s: string) => s === '' || /^\/(img|uploads)\/[\w./-]+$/.test(s) && !s.includes('..') || /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s) || /^https:\/\/[^\s"'<>\\]+$/.test(s);
+/**
+ * Pictures come from us: our own, or uploads. A picture on someone else's server would tell its owner who looked, and one sent inline would be
+ * repeated to every guest. The browser preview has no server to upload to, so there an upload is an inline picture.
+ */
+export const okImage = (e: Env) => (s: string) => s === '' || /^\/(img|uploads)\/[\w./-]+$/.test(s) && !s.includes('..') || !!e.inlineImages && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s);
+/** Takes a copy of the picture on a shop's page, so guests never load it from there. No picture is better than a broken one. */
+export async function copyImage(e: Env, url: string) {
+  if (!url || !e.fetchImage) return '';
+  try { const b = await e.fetchImage(url), mime = sniff(b); return mime && b.length <= MAX ? await e.storage.saveImage(b, mime) : ''; } catch { return ''; }
+}

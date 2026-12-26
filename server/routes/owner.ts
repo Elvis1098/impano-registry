@@ -3,7 +3,10 @@ import { z } from 'zod';
 import { CENTRE, GOAL_KINDS, MIN_POT, OCCASIONS, occasion } from '../../shared/domain';
 import { AppError, type Env, type Row, conflict, iso, notFound, rid } from '../core/env';
 import { type C, type Vars, body, limit, me, phoneOpt, text } from '../core/http';
-import { okImage, saveUpload } from '../services/images';
+import { copyImage, okImage, saveUpload } from '../services/images';
+import { releaseClaim } from '../services/claims';
+import { unfinished } from '../services/deadline';
+import { tell } from '../services/notify';
 import { getItem, listItems } from '../services/gifting';
 import { type MoveRequest, moneyMap, moveMoney, planMove, showPlan, withdraw } from '../services/allocations';
 import { addGoal, editGoal, giftPot, goalUpdates, ownerGoals, postUpdate, removeGoal, requestPayout, syncPot } from '../services/goals';
@@ -11,39 +14,42 @@ import { givers, owned, ownerItems, ownerView, uniqueSlug } from '../services/re
 import { cancelOrder, retryHeld } from '../services/orders';
 
 const date = z.string().refine((s) => s === '' || (/^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(+new Date(s))), 'Enter a valid date.');
-const image = z.string().max(3_600_000).refine(okImage, 'That image can’t be used.');
 const url = z.string().trim().max(2000).refine((s) => { try { return ['http:', 'https:'].includes(new URL(s).protocol); } catch { return false; } }, 'Paste a full link starting with https://');
 const position = z.string().regex(/^(\d{1,3}(\.\d+)?) (\d{1,3}(\.\d+)?) [1-3](\.\d+)?$/, 'That position can’t be used.').default(CENTRE);
 const priority = z.enum(['most', 'love', 'nice']);
 const money = z.number({ error: 'Enter a price in RWF.' }).int('Use whole francs.').min(500, 'Enter a price of at least 500 RWF.').max(500_000_000, 'That price is too high.');
 const many = z.number().int().min(1).max(50).default(1);
-const itemIn = z.discriminatedUnion('source', [
-  z.object({ source: z.literal('partner'), productId: z.string(), qty: z.number().int().min(1).max(50).default(1), priority: priority.default('love'), group: z.boolean().optional(), note: text(200).default('') }),
-  z.object({ source: z.literal('external'), name: text(140, 'Name this gift.'), url, image: image.default(''), imagePos: position, about: text(600).default(''), price: money, seller: text(80).default(''), qty: many, priority: priority.default('love'), group: z.boolean().default(false), note: text(200).default('') }),
-  z.object({ source: z.literal('custom'), name: text(140, 'Name this gift.'), url: url.or(z.literal('')).default(''), image: image.default(''), imagePos: position, about: text(600).default(''), price: money.nullable().default(null), seller: text(80).default(''), qty: many, priority: priority.default('love'), group: z.boolean().default(false), note: text(200).default('') }),
-]);
-const details = z.object({
-  occasion: z.enum(OCCASIONS.map((o) => o.id) as [string, ...string[]]), title: text(80, 'Give your registry a title.'), hosts: text(80, 'Tell guests who it’s for.'), story: text(1200).default(''),
-  eventDate: date.default(''), cover: image.default(''), coverPos: position, privacy: z.enum(['public', 'unlisted', 'private']).default('unlisted'),
-});
 const target = z.number({ error: 'Enter an amount in RWF.' }).int('Use whole francs.').min(5000, 'Enter at least 5,000 RWF.').max(500_000_000, 'That amount is too high.');
-const goalIn = z.object({
-  kind: z.enum(GOAL_KINDS.map((k) => k.id) as [string, ...string[]], { error: 'Choose what kind of goal it is.' }), title: text(80, 'Say what you’re raising money for.'), why: text(1200).default(''), target,
-  deadline: date.default(''), image: image.default(''), imagePos: position, visibility: z.enum(['public', 'private']).default('public'),
-});
+const schemas = (e: Env) => {
+  const image = z.string().max(3_600_000).refine(okImage(e), 'That image can’t be used.');
+  const itemIn = z.discriminatedUnion('source', [
+    z.object({ source: z.literal('partner'), productId: z.string(), qty: z.number().int().min(1).max(50).default(1), priority: priority.default('love'), group: z.boolean().optional(), note: text(200).default('') }),
+    z.object({ source: z.literal('external'), name: text(140, 'Name this gift.'), url, image: image.default(''), imagePos: position, about: text(600).default(''), price: money, seller: text(80).default(''), qty: many, priority: priority.default('love'), group: z.boolean().default(false), note: text(200).default('') }),
+    z.object({ source: z.literal('custom'), name: text(140, 'Name this gift.'), url: url.or(z.literal('')).default(''), image: image.default(''), imagePos: position, about: text(600).default(''), price: money.nullable().default(null), seller: text(80).default(''), qty: many, priority: priority.default('love'), group: z.boolean().default(false), note: text(200).default('') }),
+  ]);
+  const details = z.object({
+    occasion: z.enum(OCCASIONS.map((o) => o.id) as [string, ...string[]]), title: text(80, 'Give your registry a title.'), hosts: text(80, 'Tell guests who it’s for.'), story: text(1200).default(''),
+    eventDate: date.default(''), cover: image.default(''), coverPos: position, privacy: z.enum(['public', 'unlisted', 'private']).default('unlisted'),
+  });
+  const goalIn = z.object({
+    kind: z.enum(GOAL_KINDS.map((k) => k.id) as [string, ...string[]], { error: 'Choose what kind of goal it is.' }), title: text(80, 'Say what you’re raising money for.'), why: text(1200).default(''), target,
+    deadline: date.default(''), image: image.default(''), imagePos: position, visibility: z.enum(['public', 'private']).default('public'),
+  });
+  return { image, itemIn, details, goalIn };
+};
 const spot = z.object({ kind: z.enum(['item', 'goal', 'waiting']), id: z.string().max(40) });
 const move = z.object({ from: spot, to: spot, amount: z.number({ error: 'Enter an amount.' }).int('Use whole francs.').min(0), ask: z.boolean().default(false), reason: text(200).default('') });
 
 export function ownerRoutes(e: Env) {
-  const r = new Hono<Vars>();
+  const r = new Hono<Vars>(), { image, itemIn, details, goalIn } = schemas(e);
   r.use('*', async (c, next) => { me(c); await next(); });
   const potOk = (on: boolean, total: number) => { if (on && total < MIN_POT) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { price: total ? `People can chip in for gifts from ${MIN_POT.toLocaleString('en')} RWF.` : 'Enter roughly what it costs, so people know how much to give.' }); };
-  const addItem = (regId: string, i: z.output<typeof itemIn>) => {
+  const addItem = (regId: string, i: z.output<ReturnType<typeof schemas>['itemIn']>) => {
     const pos = e.db.get<{ n: number }>('SELECT count(*) n FROM registry_items WHERE registry_id=?', regId)!.n, id = `it_${rid()}`;
     if (pos >= 200) throw conflict('A registry can hold up to 200 gifts.');
     if (i.source === 'partner') {
       const p = e.db.get("SELECT p.*, t.name seller FROM products p JOIN retailers t ON t.id=p.retailer_id WHERE p.id=? AND p.status='active' AND t.status='active'", i.productId);
-      if (!p) throw notFound('That gift');
+      if (!p) throw conflict(`${e.db.get('SELECT name FROM products WHERE id=?', i.productId)?.name ?? 'A gift you chose'} isn’t sold here any more. Take it off your list to carry on.`, 'item_gone');
       if (e.db.get("SELECT 1 FROM registry_items WHERE registry_id=? AND product_id=? AND status='active'", regId, p.id)) throw conflict(`${p.name} is already on this registry.`, 'duplicate');
       e.db.run('INSERT INTO registry_items (id,registry_id,source,product_id,name,image,price,seller,qty,priority,group_enabled,note,position,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, regId, 'partner', p.id, p.name, p.image, p.price, p.seller, i.qty, i.priority, (i.group ?? true) ? 1 : 0, i.note, pos, iso(e));
     } else {
@@ -79,7 +85,7 @@ export function ownerRoutes(e: Env) {
     const set: Row = {};
     const map: Record<string, string> = { occasion: 'occasion', title: 'title', hosts: 'hosts', story: 'story', cover: 'cover', coverPos: 'cover_pos', privacy: 'privacy', status: 'status', shortfall: 'shortfall', handover: 'handover' };
     for (const [k, col] of Object.entries(map)) if (sent.has(k)) set[col] = (b as Row)[k];
-    if (sent.has('eventDate')) set.event_date = b.eventDate || null;
+    const moved = sent.has('eventDate') && (b.eventDate || null) !== g.event_date; if (moved) set.event_date = b.eventDate || null;
     // A default picture follows the occasion; a chosen one never changes by itself.
     const usual = (o: string) => `/img/s/${occasion(o).cover}.jpg`;
     if (sent.has('cover') && !b.cover) { set.cover = usual(b.occasion ?? g.occasion); set.cover_pos = CENTRE; }
@@ -90,6 +96,8 @@ export function ownerRoutes(e: Env) {
     e.db.tx(() => {
       if (keys.length) e.db.run(`UPDATE registries SET ${keys.map((k) => `${k}=?`).join(',')} WHERE id=?`, ...keys.map((k) => set[k]), g.id);
       if (b.delivery) retryHeld(e, 'registry_id', g.id);
+      // Refund dates follow the day of the event, so people waiting on one are told when it moves.
+      if (moved) { e.db.run('UPDATE registries SET nudged_at=NULL WHERE id=?', g.id); for (const x of unfinished(e).filter((y) => y.registry_id === g.id)) for (const p of e.db.all(`SELECT DISTINCT contribution_id id FROM allocations WHERE status='active' AND ${x.order_id ? 'order_id' : 'goal_id'}=?`, x.order_id ?? x.goal_id)) tell(e, p.id, `The date of ${g.title} has changed`, `If the price still isn’t covered by ${x.due.split('-').reverse().join('/')}, you’ll be refunded.`); }
     });
     return c.json(ownerView(e, owned(e, me(c).id, g.id)));
   });
@@ -129,11 +137,17 @@ export function ownerRoutes(e: Env) {
       if (live.some((o) => !['gift_selected', 'awaiting_contributions'].includes(o.status) && !(o.status === 'fully_funded' && o.hold_reason))) throw conflict('This gift has already been ordered, so it stays on your registry.');
       if (it.held) throw conflict('Someone is paying for this right now. Try again in a few minutes.');
       if (it.given && !refund) throw conflict('People have already contributed to this gift.', 'has_money');
-      if (it.state === 'claimed') throw conflict('A guest has reserved this gift. Ask them to release it first.');
+      if (it.state === 'claimed') throw conflict('A guest has reserved this gift. Make it available again first, if they’re no longer getting it.');
       if (it.pot) removeGoal(e, g.id, it.pot.id, refund ? how : '');
       for (const o of live) cancelOrder(e, o.id, 'The registry owner removed this gift', 'owner', how === 'keep');
       e.db.run("UPDATE registry_items SET status='removed' WHERE id=?", it.id);
     });
+    return c.json({ ok: true });
+  });
+  /** The guest isn't getting it after all, or never answered. Their own page then says the reservation has ended. */
+  r.post('/registries/:id/items/:item/release', (c) => {
+    const g = owned(e, me(c).id, c.req.param('id'));
+    e.db.tx(() => { const x = e.db.get("SELECT id FROM external_claims WHERE item_id=? AND registry_id=? AND status<>'released'", c.req.param('item'), g.id); if (!x) throw conflict('Nobody has this reserved.'); releaseClaim(e, x.id); });
     return c.json({ ok: true });
   });
   r.post('/registries/:id/thanks/:gift', async (c) => {
@@ -160,7 +174,7 @@ export function ownerRoutes(e: Env) {
   r.delete('/registries/:id/goals/:goal', (c) => { const how = c.req.query('money'); if (goal(mine(c), c.req.param('goal')).kind === 'gift') throw conflict('Remove the gift itself.'); removeGoal(e, mine(c).id, c.req.param('goal'), how === 'refund' || how === 'keep' ? how : ''); return c.json({ ok: true }); });
   r.post('/registries/:id/goals/:goal/updates', limit(e, 'update', 10, 60_000), async (c) => { const g = mine(c), b = await body(c, z.object({ body: text(400, 'Write something first.') })); postUpdate(e, g.id, c.req.param('goal'), b.body); return c.json(goalUpdates(e, c.req.param('goal')), 201); });
   r.post('/registries/:id/goals/:goal/payouts', limit(e, 'payout', 10, 60_000), async (c) => {
-    const g = mine(c), b = await body(c, z.object({ amount: z.number({ error: 'Enter an amount.' }).int('Use whole francs.').positive('Enter an amount.'), payee: text(100, 'Who should be paid?'), purpose: text(160, 'What is the payment for?'), evidence: text(120, 'Enter an invoice, booking or student number.') }));
+    const g = mine(c), b = await body(c, z.object({ amount: z.number({ error: 'Enter an amount.' }).int('Use whole francs.').positive('Enter an amount.'), payee: text(100, 'Who should be paid?'), purpose: text(160, 'What is the payment for?'), evidence: text(120, 'Enter an invoice, booking or student number.'), topUp: z.boolean().default(false) }));
     requestPayout(e, g, c.req.param('goal'), b); return c.json(goal(g, c.req.param('goal')), 201);
   });
 
@@ -185,7 +199,7 @@ export function linkRoutes(e: Env) {
   r.post('/', limit(e, 'link', 15, 60_000), async (c) => {
     const b = await body(c, z.object({ url }));
     if (!e.fetchLink) throw new AppError(422, 'no_fetch', 'This preview can’t read other websites. Fill in the details below and it will work the same.');
-    try { return c.json(await e.fetchLink(b.url)); }
+    try { const m = await e.fetchLink(b.url); return c.json({ ...m, image: await copyImage(e, m.image) }); }
     catch { throw new AppError(422, 'unreadable', 'That shop didn’t let us read the page. Fill in the details below and it will work the same.'); }
   });
   return r;

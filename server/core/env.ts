@@ -16,6 +16,9 @@ export interface Env {
   storage: Storage;
   payments: import('../services/payment-provider').PaymentProvider;
   fetchLink: ((url: string) => Promise<LinkMeta>) | null;
+  /** Downloads a picture from another site, refusing private addresses and anything too large. */
+  fetchImage?: (url: string) => Promise<Uint8Array>;
+  inlineImages?: boolean;
   demo: boolean;
   secureCookies: boolean;
   /** Origins allowed to send state-changing requests, besides same-origin. */

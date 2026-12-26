@@ -5,6 +5,7 @@
 import { MAX_GOALS, MIN_GOAL_CONTRIBUTION, goalKind, rwf } from '../../shared/domain';
 import { AppError, type Env, type Row, conflict, iso, notFound, rid } from '../core/env';
 import { LIVE, carve, release, settleContribution } from './allocations';
+import { decideBy } from './deadline';
 import { post } from './ledger';
 import { notify, notifyAdmins, tell } from './notify';
 
@@ -13,6 +14,10 @@ export interface GoalView {
   /** open: collecting. reached: target met. ended: deadline passed. closed: the owner stopped it. used: everything raised has been paid out. */
   state: 'open' | 'reached' | 'ended' | 'closed' | 'used';
   raised: number; held: number; remaining: number; spent: number; givers: number;
+  /** What the owner said they'd pay a seller themselves, when a gift is bought before its price is covered. */
+  topped: number;
+  /** The day money for an unfinished gift goes back, if nothing has been decided. Goals have their own deadline instead. */
+  decideBy: string | null;
 }
 const isGift = (g: { kind?: string }) => g.kind === 'gift', noun = (g: { kind?: string }) => (isGift(g) ? 'gift' : 'goal'), tab = (g: { kind?: string }) => (isGift(g) ? 'gifts' : 'goals');
 const n1 = (e: Env, sql: string, ...p: any[]) => e.db.get<{ n: number }>(sql, ...p)!.n;
@@ -23,8 +28,8 @@ function view(e: Env, g: Row): GoalView {
   const held = n1(e, "SELECT coalesce(sum(amount),0) n FROM contributions WHERE goal_id=? AND status='pending'", g.id);
   // Someone buying the gift themselves means nobody else should pay towards it.
   const claimed = isGift(g) && !!e.db.get("SELECT 1 FROM external_claims c JOIN registry_items i ON i.id=c.item_id WHERE i.goal_id=? AND c.status<>'released'", g.id);
-  const state = spent > 0 && spent === raised ? 'used' : raised >= g.target ? 'reached' : g.status === 'closed' || claimed ? 'closed' : pastDeadline(e, g.deadline) ? 'ended' : 'open';
-  return { id: g.id, kind: g.kind, title: g.title, why: g.why, target: g.target, deadline: g.deadline, image: g.image, imagePos: g.image_pos, visibility: g.visibility, state, raised, held, remaining: Math.max(0, g.target - raised - held), spent,
+  const state = spent > 0 && spent === raised && (!isGift(g) || spent + g.topped >= g.target) ? 'used' : raised >= g.target ? 'reached' : g.status === 'closed' || claimed ? 'closed' : pastDeadline(e, g.deadline) ? 'ended' : 'open';
+  return { id: g.id, kind: g.kind, title: g.title, why: g.why, target: g.target, deadline: g.deadline, image: g.image, imagePos: g.image_pos, visibility: g.visibility, state, raised, held, remaining: Math.max(0, g.target - raised - held), spent, topped: g.topped, decideBy: isGift(g) && raised < g.target && !g.topped ? decideBy(e, 'goal', g.id) : null,
     givers: n1(e, `SELECT count(DISTINCT contribution_id) n FROM allocations WHERE goal_id=? AND status IN ${LIVE}`, g.id) };
 }
 const row = (e: Env, regId: string, id: string) => { const g = e.db.get("SELECT * FROM goals WHERE id=? AND registry_id=? AND status<>'removed'", id, regId); if (!g) throw notFound('That goal'); return g; };
@@ -127,11 +132,17 @@ const usable = (e: Env, id: string) => e.db.all("SELECT a.* FROM allocations a J
  * The owner names who should be paid (an airline, a school, a supplier) and what for. Money is never sent to the owner as cash:
  * that would need a licensed provider's payout product and its identity checks, and it isn't what givers were told.
  */
-export function requestPayout(e: Env, reg: Row, goalId: string, b: { amount: number; payee: string; purpose: string; evidence: string }) {
+export function requestPayout(e: Env, reg: Row, goalId: string, b: { amount: number; payee: string; purpose: string; evidence: string; topUp?: boolean }) {
   return e.db.tx(() => {
     const g = goalView(e, reg.id, goalId), free = usable(e, goalId), most = free.reduce((n, a) => n + a.amount, 0);
     if (g.state === 'open') throw conflict('This is still collecting. When it’s all there, or you stop collecting, you can use the money.');
     if (g.held) throw conflict('Someone is paying towards this right now. Try again in a few minutes.');
+    // Givers were told their money waits until the price is covered. Buying it sooner needs the owner to say where the rest comes from.
+    const short = isGift(g) ? g.target - g.raised : 0;
+    if (short > 0 && !g.topped) {
+      if (!b.topUp) throw new AppError(422, 'short', `${rwf(short)} is still missing. If the price has dropped, change it on the gift. If you’ll pay the rest yourself, tick the box to say so.`, { topUp: `The price is ${rwf(g.target)} and ${rwf(g.raised)} is there.` });
+      e.db.run('UPDATE goals SET topped=? WHERE id=?', short, goalId); announce(e, e.db.get('SELECT * FROM goals WHERE id=?', goalId)!, 'change', `${reg.hosts} will pay the last ${rwf(short)}, so the gift can be bought now`);
+    }
     if (b.amount > most) throw new AppError(422, 'too_much', `${rwf(most)} is available.`, { amount: `${rwf(most)} is available.` });
     const id = `gp_${rid()}`; let left = b.amount;
     e.db.run("INSERT INTO goal_payouts (id,goal_id,registry_id,amount,payee,purpose,evidence,status,created_at) VALUES (?,?,?,?,?,?,?,'requested',?)", id, goalId, reg.id, b.amount, b.payee, b.purpose, b.evidence, iso(e));
@@ -147,7 +158,7 @@ export function decidePayout(e: Env, id: string, step: 'approve' | 'decline' | '
     if (step === 'approve') { need('requested'); e.db.run("UPDATE goal_payouts SET status='approved', decided_at=? WHERE id=?", iso(e), id); notify(e, p.owner_id, `Payment to ${p.payee} approved`, `${rwf(p.amount)} for ${p.title}`, href); }
     if (step === 'decline') {
       need('requested', 'approved'); if (!text) throw conflict('Give a reason. The registry owner will see it.');
-      e.db.run("UPDATE goal_payouts SET status='declined', note=?, decided_at=? WHERE id=?", text, iso(e), id); e.db.run('UPDATE allocations SET payout_id=NULL WHERE payout_id=?', id); notify(e, p.owner_id, `Payment to ${p.payee} wasn’t approved`, text, href);
+      e.db.run("UPDATE goal_payouts SET status='declined', note=?, decided_at=? WHERE id=?", text, iso(e), id); e.db.run('UPDATE allocations SET payout_id=NULL WHERE payout_id=?', id); if (!e.db.get("SELECT 1 FROM goal_payouts WHERE goal_id=? AND status<>'declined'", p.goal_id)) e.db.run('UPDATE goals SET topped=0 WHERE id=?', p.goal_id); notify(e, p.owner_id, `Payment to ${p.payee} wasn’t approved`, text, href);
     }
     if (step === 'paid') {
       need('approved'); if (!text) throw conflict('Enter the transfer reference.');

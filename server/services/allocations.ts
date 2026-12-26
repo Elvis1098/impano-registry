@@ -150,7 +150,7 @@ function shift(e: Env, a: Row, amount: number, to: Spot, reallocationId: string,
   return n;
 }
 /** After money leaves an order: it goes back to collecting, or closes if nothing is left. Nobody is refunded by this. */
-export function settleOrder(e: Env, orderId: string) {
+export function settleOrder(e: Env, orderId: string, emptied = 'Contributions were moved to something else') {
   const o = getOrder(e, orderId); if (!['gift_selected', 'awaiting_contributions', 'fully_funded'].includes(o.status)) return;
   const held = e.db.get("SELECT 1 FROM contributions WHERE order_id=? AND status='pending'", o.id), total = confirmedTotal(e, o.id);
   if (o.status === 'fully_funded' && total < o.total && total) {
@@ -158,7 +158,7 @@ export function settleOrder(e: Env, orderId: string) {
     if (e.db.get("SELECT 1 FROM orders WHERE item_id=? AND id<>? AND is_group=1 AND status IN ('gift_selected','awaiting_contributions')", o.item_id, o.id)) { cancelOrder(e, o.id, 'Some of its money was moved to something else', 'owner', true); return; }
     setStatus(e, o, 'awaiting_contributions', 'owner', 'Some contributions were moved'); e.db.run('UPDATE orders SET is_group=1 WHERE id=?', o.id);
   }
-  if (!total && !held) cancelOrder(e, o.id, 'Contributions were moved to something else', 'owner');
+  if (!total && !held) cancelOrder(e, o.id, emptied, 'owner');
 }
 const arrived = (e: Env, to: Spot) => {
   if (to.kind === 'goal') return goalReached(e, to.id);

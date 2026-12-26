@@ -11,27 +11,31 @@ export const isPublic = (ip: string) => {
   // Only global unicast, minus ranges that embed or tunnel an IPv4 address.
   const v = ip.toLowerCase(); return /^[23][0-9a-f]{3}:/.test(v) && !/^(2002:|2001:0?:|2001::|2001:db8:)/.test(v);
 };
-type Get = (u: URL) => Promise<{ status: number; location?: string; html: string }>;
-const get: Get = (u) => new Promise((ok, no) => {
+type Got = { status: number; location?: string; html: string; bytes: Buffer };
+type Get = (u: URL) => Promise<Omit<Got, 'bytes'> & { bytes?: Buffer }>;
+const fetcher = (accept: string, kind: RegExp, max: number, partial: boolean): ((u: URL) => Promise<Got>) => (u) => new Promise((ok, no) => {
   if (net.isIP(u.hostname.replace(/[[\]]/g, '')) && !isPublic(u.hostname.replace(/[[\]]/g, ''))) return no(new Error('Private address'));
   const lookup = (h: string, o: any, cb: any) => dns.lookup(h, { ...o, all: true }, (err, list: any) => {
     if (err) return cb(err); if (!list.length || list.some((a: any) => !isPublic(a.address))) return cb(new Error('Private address'));
     o.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
   });
-  const r = (u.protocol === 'https:' ? https : http).get(u, { lookup, headers: { 'user-agent': 'Mozilla/5.0 (compatible; GiftLinkPreview/1.0)', accept: 'text/html', 'accept-language': 'en' } }, (res) => {
-    const status = res.statusCode ?? 0; if (status >= 300 && status < 400) { res.destroy(); return ok({ status, location: res.headers.location, html: '' }); }
-    if (status !== 200 || !/html/.test(res.headers['content-type'] ?? '')) { res.destroy(); return no(new Error(`Unreadable (${status})`)); }
+  const r = (u.protocol === 'https:' ? https : http).get(u, { lookup, headers: { 'user-agent': 'Mozilla/5.0 (compatible; GiftLinkPreview/1.0)', accept, 'accept-language': 'en' } }, (res) => {
+    const status = res.statusCode ?? 0; if (status >= 300 && status < 400) { res.destroy(); return ok({ status, location: res.headers.location, html: '', bytes: Buffer.alloc(0) }); }
+    if (status !== 200 || !kind.test(res.headers['content-type'] ?? '')) { res.destroy(); return no(new Error(`Unreadable (${status})`)); }
     const parts: Buffer[] = []; let n = 0;
-    res.on('data', (b: Buffer) => { parts.push(b); n += b.length; if (n > 2_000_000) { res.destroy(); ok({ status, html: Buffer.concat(parts).toString() }); } });
-    res.on('end', () => ok({ status, html: Buffer.concat(parts).toString() })); res.on('error', no);
+    res.on('data', (b: Buffer) => { parts.push(b); n += b.length; if (n > max) { res.destroy(); if (partial) ok({ status, html: Buffer.concat(parts).toString(), bytes: Buffer.alloc(0) }); else no(new Error('Too large')); } });
+    res.on('end', () => { const bytes = Buffer.concat(parts); ok({ status, html: partial ? bytes.toString() : '', bytes }); }); res.on('error', no);
   });
   const t = setTimeout(() => r.destroy(new Error('Timed out')), 7000); r.on('close', () => clearTimeout(t)); r.on('error', no);
 });
-export async function fetchLink(raw: string, via: Get = get) {
+const page = fetcher('text/html', /html/, 2_000_000, true), picture = fetcher('image/webp,image/jpeg,image/png', /^image\//, 2_500_000, false);
+async function follow<T extends { location?: string }>(raw: string, via: (u: URL) => Promise<T>) {
   let u = new URL(raw);
   for (let hop = 0; hop < 5; hop++) {
     if (!['http:', 'https:'].includes(u.protocol) || !['', '80', '443'].includes(u.port) || u.username) throw new Error('Unsupported address');
-    const r = await via(u); if (!r.location) return parseLink(r.html, u.href); u = new URL(r.location, u);
+    const r = await via(u); if (!r.location) return { r, u }; u = new URL(r.location, u);
   }
   throw new Error('Too many redirects');
 }
+export async function fetchLink(raw: string, via: Get = page) { const { r, u } = await follow(raw, via); return parseLink(r.html, u.href); }
+export const fetchImage = async (raw: string) => new Uint8Array((await follow(raw, picture)).r.bytes);

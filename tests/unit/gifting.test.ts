@@ -47,8 +47,8 @@ test('the price is fixed once someone has paid towards a gift', async () => {
   const w = await world(), i = await w.item('Double-door fridge'); w.env.db.run('UPDATE products SET price=999000 WHERE name=?', i.name); assert.equal((await w.item('Double-door fridge')).total, 850_000);
 });
 test('an external gift can be reserved by one person only', async () => {
-  const w = await world(), i = await w.item('Cast-iron'), p = `/r/${w.slug}/items/${i.id}`; const a = await w.guest('POST', `${p}/claim`, { name: 'Jo' }); assert.equal(a.status, 201);
-  assert.equal((await w.guest('POST', `${p}/claim`, { name: 'Sam' })).status, 409); assert.equal((await w.guest('POST', `${p}/gift`, { name: 'Sam', method: 'card', preference: 'specific' })).status, 409, 'we never take money for external gifts');
+  const w = await world(), i = await w.item('Cast-iron'), p = `/r/${w.slug}/items/${i.id}`; const a = await w.guest('POST', `${p}/claim`, { name: 'Jo', contact: '0788123456' }); assert.equal(a.status, 201);
+  assert.equal((await w.guest('POST', `${p}/claim`, { name: 'Sam', contact: '0788123457' })).status, 409); assert.equal((await w.guest('POST', `${p}/gift`, { name: 'Sam', method: 'card', preference: 'specific' })).status, 409, 'we never take money for external gifts');
   await w.guest('POST', `/claims/${a.body.token}`, { status: 'released' }); assert.equal((await w.item('Cast-iron')).state, 'available');
 });
 test('a small gift can be given in part, down to 500 RWF, and is ordered once it adds up', async () => {
@@ -80,7 +80,7 @@ test('guessing a private registry’s code is slowed down, whichever address is 
   const w = await world();
   const { createApi } = await import('../../server/app'); const app = createApi(w.env, { read: () => undefined, write() {}, clear() {} }, () => 'one-person');
   const code = async (c: string, p = '/seen') => (await app.fetch(new Request(`http://impano.test/api/r/mamas-sixtieth${p}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-registry-code': c }, body: '{}' }))).status;
-  assert.equal(await code('MAMA60'), 200); for (let k = 0; k < 12; k++) assert.equal(await code(`WRONG${k}`), 403); assert.equal(await code('MAMA60'), 429);
+  assert.equal(await code('MAMA60'), 200); for (let k = 0; k < 40; k++) assert.equal(await code(`WRONG${k}`), 403); assert.equal(await code('MAMA60'), 429);
 });
 test('a price that changed while someone was deciding is never charged without them seeing it', async () => {
   const w = await world(), i = await w.item('Agaseke'); w.env.db.run('UPDATE products SET price=41000 WHERE name=?', i.name); const r = await w.give('Agaseke', { expect: 35_000 });

@@ -17,9 +17,9 @@ export const people = (n: number) => plural(n, 'person', 'people');
 export const percent = (v: number, t: number) => (t ? (v >= t ? 100 : Math.min(99, Math.round((v / t) * 100))) : 0);
 export const short = (n: number) => (n >= 1e6 ? `${+(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`);
 
-/** A gift's name as it reads inside a sentence: "Double-door fridge, 260 L" becomes "double-door fridge". Names like Agaseke, and units, keep their capitals. */
-export const inline = (name: string) => { const n = name.split(',')[0]!; return /^(Agaseke|Imigongo)\b/.test(n) || !/^[A-Z][a-z]/.test(n) ? n : n[0]!.toLowerCase() + n.slice(1); };
+/** A gift or goal inside a sentence, exactly as its owner typed it. */
+export const quoted = (name: string) => `“${name}”`;
 /** Ends a sentence once, even after a name like "Inzu & Co." */
 export const stop = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
-/** How a gift or a goal reads after "towards". */
-export const towards = (x: { name: string; goal?: boolean }) => (x.goal ? `“${x.name}”` : `the ${inline(x.name)}`);
+/** True for a day that has already gone. Dates come as yyyy-mm-dd. */
+export const isPast = (day: string) => !!day && day < new Date().toLocaleDateString('en-CA');

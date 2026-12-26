@@ -8,13 +8,13 @@ import { fulfil, retryHeld } from '../services/orders';
 import { balance, payable } from '../services/ledger';
 import { rateFor } from '../services/commission';
 const cats = CATEGORIES.map((c) => c.id) as [string, ...string[]];
-const product = z.object({
+const productIn = (e: Env) => z.object({
   name: text(120, 'Name the product.'), description: text(1000).default(''), category: z.enum(cats, { error: 'Choose a category.' }),
   price: z.number({ error: 'Enter a price in RWF.' }).int('Use whole francs.').min(500, 'Enter at least 500 RWF.').max(500_000_000), stock: z.number({ error: 'Enter how many you have.' }).int().min(0, 'Stock can’t be negative.').max(1_000_000),
-  image: z.string().max(3_600_000).refine(okImage, 'That image can’t be used.').default(''), status: z.enum(['active', 'hidden']).default('active'),
+  image: z.string().max(3_600_000).refine(okImage(e), 'That image can’t be used.').default(''), status: z.enum(['active', 'hidden']).default('active'),
 });
 export function retailerRoutes(e: Env) {
-  const r = new Hono<Vars>();
+  const r = new Hono<Vars>(), product = productIn(e);
   r.use('*', need('retailer'));
   const mine = (c: C) => e.db.get('SELECT * FROM retailers WHERE id=?', me(c).retailer_id)!;
   const VISIBLE = "('awaiting_retailer','placed','dispatched','delivered','cancelled','refunded')";

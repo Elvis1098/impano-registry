@@ -60,6 +60,18 @@ export function authRoutes(e: Env, t: SessionTransport) {
     e.db.run('UPDATE users SET password_hash=? WHERE id=?', await hashPassword(b.next), u.id); e.db.run('DELETE FROM sessions WHERE user_id=?', u.id);
     await openSession(e, t, c, u.id); return c.json({ ok: true });
   });
+  /** Always answers the same way, so it can't be used to find out who has an account. */
+  r.post('/recover', limit(e, 'recover', 10, 10 * 60_000), async (c) => {
+    const b = await body(c, z.object({ login })), id = identity(b.login); if (!id) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { login: 'Enter a phone number like 078 812 3456, or an email address.' });
+    const u = e.db.get("SELECT id, name, role FROM users WHERE (email=? OR phone=?) AND status='active'", id.email, id.phone);
+    if (u && u.role !== 'admin' && !e.db.get('SELECT 1 FROM recoveries WHERE user_id=? AND used_at IS NULL AND created_at>?', u.id, iso(e, -864e5))) { e.db.run('INSERT INTO recoveries (id,user_id,created_at) VALUES (?,?,?)', `rv_${rid()}`, u.id, iso(e)); notifyAdmins(e, `${u.name} can’t sign in`, 'Send them a link to set a new password.', '/admin/recoveries'); }
+    return c.json({ ok: true });
+  });
+  r.post('/reset', limit(e, 'recover', 10, 10 * 60_000), async (c) => {
+    const b = await body(c, z.object({ token: z.string().max(60), password })), hash = await hashPassword(b.password), th = await sha256(b.token);
+    const v = e.db.tx(() => { const x = e.db.get("SELECT v.*, u.status FROM recoveries v JOIN users u ON u.id=v.user_id WHERE v.token_hash=? AND v.used_at IS NULL AND v.expires_at>?", th, iso(e)); if (!x || x.status !== 'active') throw conflict('This link has been used or has run out. Ask for a new one.'); e.db.run('UPDATE recoveries SET used_at=? WHERE id=?', iso(e), x.id); e.db.run('UPDATE users SET password_hash=? WHERE id=?', hash, x.user_id); e.db.run('DELETE FROM sessions WHERE user_id=?', x.user_id); return x; });
+    await openSession(e, t, c, v.user_id); c.set('user', e.db.get('SELECT id,role,name,email,phone,retailer_id FROM users WHERE id=?', v.user_id) as any); return c.json(session(c));
+  });
   r.post('/logout', async (c) => {
     const tok = t.read(c); t.clear(c);
     if (tok) e.db.run('DELETE FROM sessions WHERE token_hash=?', await sha256(tok));

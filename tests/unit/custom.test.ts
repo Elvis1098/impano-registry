@@ -5,7 +5,7 @@ type W = Awaited<ReturnType<typeof world>>;
 const HOODIE = { source: 'custom', name: 'Green hoodie', about: 'The heavy cotton one', price: 20_000, seller: 'A stall in Kimironko', group: true, note: 'Size M' };
 async function owner(w: W) { const c = await w.login('aline'), id = (await c('GET', '/me/registries')).body.find((r: any) => r.slug === w.slug).id as string; return { c, id, path: `/me/registries/${id}`, add: async (o: object) => c('POST', `/me/registries/${id}/items`, o), mine: async (name: string) => (await c('GET', `/me/registries/${id}`)).body.items.find((i: any) => i.name === name) }; }
 const sound = (w: W) => { const r = reconcile(w.env); assert.ok(r.balanced, JSON.stringify(r)); assert.equal(w.env.db.get('PRAGMA foreign_key_check'), undefined); };
-const claim = (w: W, id: string) => w.guest('POST', `/r/${w.slug}/items/${id}/claim`, { name: 'Keza' });
+const claim = (w: W, id: string) => w.guest('POST', `/r/${w.slug}/items/${id}/claim`, { name: 'Keza', contact: '0788123456' });
 
 test('a custom gift needs only a name, and says so when nobody knows the price', async () => {
   const w = await world(), o = await owner(w), a = await o.add({ source: 'custom', name: 'A football' }); assert.equal(a.status, 201); assert.equal(a.body.price, 0);
@@ -31,7 +31,7 @@ test('friends chip in, the owner names the shop, and itâ€™s only bought once weâ
   assert.equal((await o.c('PATCH', `${o.path}/items/${id}`, { name: 'A phone' })).status, 409); assert.equal((await o.c('PATCH', `${o.path}/items/${id}`, { group: false })).status, 409);
   assert.equal((await o.c('PATCH', `${o.path}/goals/${pot.id}`, { title: 'A phone' })).status, 409); assert.equal((await o.c('DELETE', `${o.path}/goals/${pot.id}`)).status, 409);
   assert.equal((await o.c('PATCH', `${o.path}/items/${id}`, { price: 18_000, note: 'Size L' })).body.remaining, 13_000);
-  assert.equal((await o.c('POST', `${o.path}/goals/${pot.id}/payouts`, { amount: 5000, payee: 'Stall', purpose: 'Hoodie', evidence: 'x' })).status, 409, 'still collecting');
+  assert.equal((await o.c('POST', `${o.path}/goals/${pot.id}/payouts`, { amount: 5000, payee: 'Stall', purpose: 'Hoodie', evidence: 'inv 1' })).status, 409, 'still collecting');
   const b = await w.give('Green hoodie', { expect: 13_000 }); await w.settle(b.body.next); i = await w.item('Green hoodie'); assert.deepEqual([i.state, i.pot.state, i.raised], ['gifted', 'reached', 18_000]);
   const r = (await w.guest('GET', `/receipts/${b.body.token}`)).body; assert.deepEqual([r.custom, r.itemId, r.payouts.length, r.elsewhere], [true, id, 0, false]);
   assert.equal((await o.c('POST', `${o.path}/goals/${pot.id}/payouts`, { amount: 18_000, payee: 'Kimironko stall 14', purpose: 'Green hoodie', evidence: 'Till note 12' })).status, 201);

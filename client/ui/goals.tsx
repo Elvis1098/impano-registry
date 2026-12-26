@@ -7,7 +7,7 @@ import { ApiError, useAction } from '../lib/api';
 import { countdown, people, percent, shortDate } from '../lib/format';
 import { Button, Choice, Field, FormError, Input, Money, Note, Pic, Sheet, Textarea, Weave, btn } from './index';
 import { PhotoField } from './photo';
-export interface Goal { id: string; kind: string; title: string; why: string; target: number; deadline: string | null; image: string; imagePos: string; visibility: 'public' | 'private'; state: 'open' | 'reached' | 'ended' | 'closed' | 'used'; raised: number; held: number; remaining: number; spent: number; givers: number }
+export interface Goal { id: string; kind: string; title: string; why: string; target: number; deadline: string | null; image: string; imagePos: string; visibility: 'public' | 'private'; state: 'open' | 'reached' | 'ended' | 'closed' | 'used'; raised: number; held: number; remaining: number; spent: number; topped: number; decideBy: string | null; givers: number }
 export interface GoalDraft { kind: string; title: string; why: string; target: number | null; deadline: string; image: string; imagePos: string; visibility: 'public' | 'private' }
 export const newGoal = (kind: string): GoalDraft => ({ kind, title: '', why: '', target: null, deadline: '', image: '', imagePos: CENTRE, visibility: 'public' });
 /** Raised, remaining and percentage, always together, so nobody has to do the sum. */

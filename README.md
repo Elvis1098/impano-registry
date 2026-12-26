@@ -66,6 +66,10 @@ npm run test:e2e      # buying, goals and moving money in a real browser, phone 
 - Every giver chooses, with nothing selected for them: **flexible** (may go to something else on the same registry) or **specific** (ask me first).
 - A contribution never changes: who gave, how much, what for and their choice. `allocations` rows say where the money is now. A move ends one row and starts another, so the history is complete.
 - Flexible money moves when the owner confirms a preview, and the giver is told. Specific money moves only after its giver says yes. No answer in 14 days means no.
+- A shared gift that never reaches its price is refunded 30 days after the event (90 days after the first payment if there's no date). `services/deadline.ts` gives both the date guests see and the refund that follows. Goals keep their own deadline.
+- A gift outside our shops can't be bought with part of its price unless the owner says they're paying the rest, and givers are told.
+- An unfinished payment can be cancelled by the person who started it. A reservation can be undone by the guest or the owner.
+- Password help is manual until messages can be sent: an administrator makes a one-day link and sends it only to the contact on the account.
 - If a gift or goal falls through, specific money is refunded. Flexible money waits up to 30 days for a new purpose and is then refunded.
 - Collecting, moving, paying shops, paying for goals and refunding are separate ledger entries. Moving money never marks anything as bought.
 - What a goal is for can't change once someone has given. A raised target or a new date is posted on the goal.

@@ -1,5 +1,6 @@
 import { type Env, type Row, notFound, rid, slugify } from '../core/env';
 import { LIVE, POT } from './allocations';
+import { wouldDecideBy } from './deadline';
 import { listItems, sweep } from './gifting';
 import { giftPot, listGoals } from './goals';
 export function owned(e: Env, userId: string, id: string) {
@@ -21,7 +22,9 @@ export function stats(e: Env, r: Row) {
   return { items: items.length, fromShops: items.filter((i) => i.source === 'partner').length, gifted: items.filter((i) => i.state === 'gifted' || i.state === 'claimed').length, funding: items.filter((i) => i.state === 'funding').length, raised: forGifts + forGoals + waiting, forGifts, forGoals, waiting, goals: goals.length, goalsReached: goals.filter((g) => ['reached', 'used'].includes(g.state)).length, goalsTarget: goals.reduce((s, g) => s + g.target, 0), gifts: people + claims, value: items.reduce((s, i) => s + i.total, 0), views: r.views, shares: r.shares };
 }
 /** Gifts as their owner sees them: with what may be spent from each pot, and the payments asked for. */
-export const ownerItems = (e: Env, regId: string) => listItems(e, regId).map((i) => ({ ...i, fund: i.pot ? giftPot(e, regId, i.pot.id) : null }));
+export const ownerItems = (e: Env, regId: string) => listItems(e, regId).map((i) => ({ ...i, fund: i.pot ? giftPot(e, regId, i.pot.id) : null, claim: i.state === 'claimed' ? claimOf(e, i.id) : null }));
+/** Who said they'd get it. Someone who asked to stay anonymous stays anonymous here too, number included. */
+const claimOf = (e: Env, itemId: string) => { const c = e.db.get("SELECT * FROM external_claims WHERE item_id=? AND status<>'released'", itemId)!; return { name: c.anonymous ? null : c.name, contact: c.anonymous ? '' : c.contact, status: c.status, at: c.created_at }; };
 /** What the owner sees about a registry. Never send this shape to guests. */
 export const ownerView = (e: Env, r: Row) => ({
   id: r.id, slug: r.slug, occasion: r.occasion, title: r.title, hosts: r.hosts, story: r.story, eventDate: r.event_date, cover: r.cover, coverPos: r.cover_pos, privacy: r.privacy, accessCode: r.access_code, status: r.status, shortfall: r.shortfall,
@@ -38,7 +41,7 @@ export function guestView(e: Env, r: Row) {
   const avatar = e.db.get('SELECT photo FROM users WHERE id=?', r.owner_id)!.photo;
   return {
     slug: r.slug, avatar, coverPos: r.cover_pos, goals: listGoals(e, r.id, false), occasion: r.occasion, title: r.title, hosts: r.hosts, story: r.story, eventDate: r.event_date, cover: r.cover, status: r.status, shortfall: r.shortfall, privacy: r.privacy,
-    items: listItems(e, r.id).map(({ productId: _p, holdReason: _h, pot, ...i }) => ({ ...i, pot: pot && { state: pot.state } })),
+    items: listItems(e, r.id).map(({ productId: _p, holdReason: _h, pot, ...i }) => ({ ...i, pot: pot && { state: pot.state, topped: pot.topped } })), shortBy: wouldDecideBy(e, r.event_date),
     givers: wishes.length, wishes: wishes.filter((w) => w.message).map((w) => ({ name: w.anonymous ? null : w.name, message: w.message, at: w.at })),
   };
 }
