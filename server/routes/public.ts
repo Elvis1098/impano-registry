@@ -5,7 +5,7 @@ import { AppError, type Env, conflict, iso, notFound, rid } from '../core/env';
 import { type C, type Vars, body, limit, misses, normalPhone, phoneOpt, text } from '../core/http';
 import { safeEqual } from '../core/crypto';
 import { LIVE, answer, openQuestion, trace, whereabouts } from '../services/allocations';
-import { applyPaymentEvent, cancelPending, startGift, startGoalGift, sweep } from '../services/gifting';
+import { applyPaymentEvent, cancelPending, startAnyGift, startGift, startGoalGift, sweep } from '../services/gifting';
 import { goalUpdates, goalView } from '../services/goals';
 import { claimGift, releaseClaim } from '../services/claims';
 import { decideBy } from '../services/deadline';
@@ -57,8 +57,11 @@ export function publicRoutes(e: Env) {
     const p = normalPhone(v.phone), ok = v.method === 'momo' ? /^\+2507[89]/ : /^\+2507[23]/;
     if (!p || !ok.test(p)) ctx.addIssue({ code: 'custom', path: ['phone'], message: v.method === 'momo' ? 'Enter an MTN number starting 078 or 079.' : 'Enter an Airtel number starting 072 or 073.' });
   });
+  // Leaving the choice to them is the answer to "what if plans change?", so it isn't asked.
+  const any = z.preprocess((v) => (v && typeof v === 'object' ? { ...v, preference: 'flexible' } : v), gift);
   const input = (c: C, b: z.output<typeof gift>) => { const phone = normalPhone(b.phone) ?? ''; return { ...b, phone, reach: phone || b.reach || b.contact, contact: b.anonymous ? '' : b.contact, userId: c.get('user')?.id ?? null }; };
   r.post('/r/:slug/items/:id/gift', limit(e, 'gift', 120, 60_000), async (c) => { const g = open(c), b = await body(c, gift); return c.json(await startGift(e, g, c.req.param('id'), input(c, b)), 201); });
+  r.post('/r/:slug/any/give', limit(e, 'gift', 120, 60_000), async (c) => { const g = open(c), b = await body(c, any); return c.json(await startAnyGift(e, g, input(c, b)), 201); });
   // The pot behind a gift is given to through the gift, so it has no page or checkout of its own.
   const shown = (v: ReturnType<typeof goalView>) => { if (v.kind === 'gift') throw notFound('That goal'); return v; };
   /** A goal's own page. Private goals aren't listed anywhere, so knowing the address is what lets someone in. */
@@ -75,7 +78,7 @@ export function publicRoutes(e: Env) {
     return c.json({ token: claimGift(e, g, c.req.param('id'), b) }, 201);
   });
   const claim = (t: string) => { const x = e.db.get('SELECT c.*, i.name item, i.image, i.image_pos, i.url, i.seller, i.price, i.qty, i.about, i.note, i.source, r.handover, r.slug, r.title, r.hosts, r.owner_id FROM external_claims c JOIN registry_items i ON i.id=c.item_id JOIN registries r ON r.id=c.registry_id WHERE c.token=?', t); if (!x) throw notFound('That reservation'); return x; };
-  r.get('/claims/:token', (c) => { const x = claim(c.req.param('token')); return c.json({ item: x.item, image: x.image, imagePos: x.image_pos, url: x.url, qty: x.qty, about: x.about, note: x.note, source: x.source, handover: x.handover, seller: x.seller, price: x.price, slug: x.slug, title: x.title, hosts: x.hosts, status: x.status, name: x.name }); });
+  r.get('/claims/:token', (c) => { const x = claim(c.req.param('token')); return c.json({ item: x.item, image: x.image, imagePos: x.image_pos, url: x.url, qty: x.qty, about: x.about, note: x.note, source: x.source, handover: x.status === 'released' ? '' : x.handover, seller: x.seller, price: x.price, slug: x.slug, title: x.title, hosts: x.hosts, status: x.status, name: x.name }); });
   r.post('/claims/:token', async (c) => {
     const x = claim(c.req.param('token')), b = await body(c, z.object({ status: z.enum(['bought', 'released']) }));
     if (x.status !== 'reserved') throw conflict('This reservation has already been updated.');
@@ -85,7 +88,7 @@ export function publicRoutes(e: Env) {
   });
 
   // Receipts: the token is the credential, so guests can follow their gift without an account.
-  const receipt = (t: string) => { sweep(e); const x = e.db.get(`SELECT c.*, coalesce(i.name,l.title) item, coalesce(i.image,l.image) image, o.number, o.status o_status, o.total, o.is_group, o.qty, o.hold_reason, r.slug, r.title, r.hosts, r.shortfall, rt.name seller, rt.delivery_note, p.method, p.status p_status, p.failure, p.provider_ref, p.payer_hint
+  const receipt = (t: string) => { sweep(e); const x = e.db.get(`SELECT c.*, coalesce(i.name,l.title,'Anything on the list') item, coalesce(i.image,l.image,r.cover) image, o.number, o.status o_status, o.total, o.is_group, o.qty, o.hold_reason, r.slug, r.title, r.hosts, r.shortfall, rt.name seller, rt.delivery_note, p.method, p.status p_status, p.failure, p.provider_ref, p.payer_hint
       FROM contributions c LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals l ON l.id=c.goal_id LEFT JOIN orders o ON o.id=c.order_id JOIN registries r ON r.id=c.registry_id LEFT JOIN retailers rt ON rt.id=o.retailer_id JOIN payments p ON p.contribution_id=c.id WHERE c.token=?`, t); if (!x) throw notFound('That receipt'); return x; };
   r.get('/receipts/:token', (c) => {
     const x = receipt(c.req.param('token')), g = x.goal_id ? e.db.get("SELECT l.target, l.topped, l.status, l.kind, i.id item, i.seller FROM goals l LEFT JOIN registry_items i ON i.goal_id=l.id WHERE l.id=?", x.goal_id) : null, where = whereabouts(e, x.id);
@@ -93,9 +96,9 @@ export function publicRoutes(e: Env) {
     const due = x.status === 'confirmed' && !g?.topped && raised < (g ? g.target : x.total) && (g ? g.kind === 'gift' : x.o_status === 'awaiting_contributions') ? decideBy(e, g ? 'goal' : 'order', g ? x.goal_id : x.order_id) : null;
     const refunds = e.db.all('SELECT status, reason, amount, completed_at FROM refunds WHERE contribution_id=? ORDER BY created_at', x.id);
     const dispute = e.db.get('SELECT topic, status, resolution FROM disputes WHERE contribution_id=? ORDER BY created_at DESC', x.id);
-    return c.json({ item: x.item, itemId: x.item_id ?? g?.item ?? null, topped: g?.topped ?? 0, decideBy: due, goalId: x.goal_id, custom: g?.kind === 'gift', image: x.image, amount: x.amount, qty: x.qty ?? 1, total: g ? g.target : x.total, raised, group: g ? true : !!x.is_group, preference: x.preference, status: x.status, orderNumber: x.number, orderStatus: x.o_status, holdReason: x.hold_reason, holdUntil: x.hold_until, slug: x.slug, title: x.title, hosts: x.hosts, shortfall: x.shortfall, seller: x.seller, deliveryNote: x.delivery_note,
+    return c.json({ any: !x.goal_id && !x.item_id, item: x.item, itemId: x.item_id ?? g?.item ?? null, topped: g?.topped ?? 0, decideBy: due, goalId: x.goal_id, custom: g?.kind === 'gift', image: x.image, amount: x.amount, qty: x.qty ?? 1, total: g ? g.target : x.total, raised, group: g ? true : !!x.is_group, preference: x.preference, status: x.status, orderNumber: x.number, orderStatus: x.o_status, holdReason: x.hold_reason, holdUntil: x.hold_until, slug: x.slug, title: x.title, hosts: x.hosts, shortfall: x.shortfall, seller: x.seller, deliveryNote: x.delivery_note,
       payment: { method: x.method, status: x.p_status, failure: x.failure, payer: x.payer_hint, resume: x.p_status === 'pending' && e.payments.test ? `/sandbox/${x.provider_ref}` : null }, name: x.name, anonymous: !!x.anonymous, message: x.message, at: x.confirmed_at ?? x.created_at, refunds, dispute: dispute ?? null,
-      where, elsewhere: where.some((w) => (x.goal_id ? w.goalId !== x.goal_id : w.itemId !== x.item_id)), question: openQuestion(e, x.id) ?? null, history: trace(e, x.id), notices: e.db.all('SELECT title, body, created_at at FROM notices WHERE contribution_id=? ORDER BY created_at DESC, rowid DESC LIMIT 12', x.id),
+      where, elsewhere: (x.goal_id || x.item_id) && where.some((w) => (x.goal_id ? w.goalId !== x.goal_id : w.itemId !== x.item_id)), question: openQuestion(e, x.id) ?? null, history: trace(e, x.id), notices: e.db.all('SELECT title, body, created_at at FROM notices WHERE contribution_id=? ORDER BY created_at DESC, rowid DESC LIMIT 12', x.id),
       events: x.order_id ? e.db.all('SELECT status, note, created_at at FROM order_events WHERE order_id=? ORDER BY created_at, rowid', x.order_id) : [], payouts: x.goal_id ? e.db.all("SELECT payee, purpose, amount, paid_at at FROM goal_payouts WHERE goal_id=? AND status='paid' ORDER BY paid_at", x.goal_id) : [] });
   });
   r.post('/receipts/:token/cancel', limit(e, 'answer', 60, 60_000), (c) => { cancelPending(e, c.req.param('token')); return c.json({ ok: true }); });
@@ -105,9 +108,9 @@ export function publicRoutes(e: Env) {
   r.post('/given', limit(e, 'given', 300, 60_000), async (c) => {
     const b = await body(c, z.object({ tokens: z.array(z.string().max(40)).max(60).default([]), claims: z.array(z.string().max(40)).max(60).default([]) })), u = c.get('user'); sweep(e);
     // Payments nobody finished matter most to the person who started one: it's their own hold that makes the gift look taken.
-    const pending = e.db.all("SELECT c.token, c.amount, c.hold_until holdUntil, coalesce(i.name,l.title) item, coalesce(i.id,(SELECT id FROM registry_items WHERE goal_id=l.id),l.id) itemId, r.slug, r.title, p.provider_ref ref FROM contributions c LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals l ON l.id=c.goal_id JOIN registries r ON r.id=c.registry_id JOIN payments p ON p.contribution_id=c.id WHERE c.token IN (SELECT value FROM json_each(?)) AND c.status='pending' ORDER BY c.created_at DESC", JSON.stringify(b.tokens)).map(({ ref, ...x }) => ({ ...x, resume: e.payments.test && ref ? `/sandbox/${ref}` : null }));
+    const pending = e.db.all("SELECT c.token, c.amount, c.hold_until holdUntil, coalesce(i.name,l.title,'Anything on the list') item, coalesce(i.id,(SELECT id FROM registry_items WHERE goal_id=l.id),l.id,'any') itemId, r.slug, r.title, p.provider_ref ref FROM contributions c LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals l ON l.id=c.goal_id JOIN registries r ON r.id=c.registry_id JOIN payments p ON p.contribution_id=c.id WHERE c.token IN (SELECT value FROM json_each(?)) AND c.status='pending' ORDER BY c.created_at DESC", JSON.stringify(b.tokens)).map(({ ref, ...x }) => ({ ...x, resume: e.payments.test && ref ? `/sandbox/${ref}` : null }));
     const reserved = e.db.all("SELECT c.token, c.status, c.created_at at, i.id itemId, i.name item, i.image, i.image_pos imagePos, i.seller, r.slug, r.title, r.hosts FROM external_claims c JOIN registry_items i ON i.id=c.item_id JOIN registries r ON r.id=c.registry_id WHERE c.token IN (SELECT value FROM json_each(?)) AND c.status<>'released' ORDER BY c.status DESC, c.created_at DESC", JSON.stringify(b.claims));
-    return c.json({ pending, reserved, gifts: e.db.all(`SELECT c.id, c.token, c.amount, c.status, c.preference, coalesce(c.confirmed_at,c.created_at) at, coalesce(i.name,l.title) item, coalesce(i.image,l.image) image, r.title, r.hosts, r.slug FROM contributions c LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals l ON l.id=c.goal_id JOIN registries r ON r.id=c.registry_id
+    return c.json({ pending, reserved, gifts: e.db.all(`SELECT c.id, c.token, c.amount, c.status, c.preference, coalesce(c.confirmed_at,c.created_at) at, coalesce(i.name,l.title,'Anything on the list') item, coalesce(i.image,l.image,r.cover) image, r.title, r.hosts, r.slug FROM contributions c LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals l ON l.id=c.goal_id JOIN registries r ON r.id=c.registry_id
       WHERE (c.token IN (SELECT value FROM json_each(?)) OR c.user_id=?) AND c.status IN ('confirmed','refund_due','refunded') ORDER BY at DESC`, JSON.stringify(b.tokens), u?.id ?? '').map(({ id, ...x }) => ({ ...x, question: !!openQuestion(e, id), now: whereabouts(e, id).map((w) => w.name) })) });
   });
   r.post('/receipts/:token/problem', limit(e, 'problem', 6, 60_000), async (c) => {
@@ -121,17 +124,17 @@ export function publicRoutes(e: Env) {
 
   r.post('/webhooks/payments/:provider', async (c) => {
     if (c.req.param('provider') !== e.payments.id) throw notFound('That provider');
-    let ev; try { ev = await e.payments.parseWebhook(await c.req.text(), c.req.header('x-signature') ?? ''); } catch { throw new AppError(401, 'bad_signature', 'Signature check failed.'); }
+    let ev; try { ev = await e.payments.parseWebhook(await c.req.text(), (n) => c.req.header(n)); } catch { throw new AppError(401, 'bad_signature', 'Signature check failed.'); }
     applyPaymentEvent(e, ev); return c.json({ ok: true });
   });
   if (e.payments instanceof SandboxProvider) {
     const sb = e.payments;
-    const pay = (ref: string) => { sweep(e); const p = e.db.get('SELECT p.*, c.token, c.name, coalesce(i.name,l.title) item FROM payments p JOIN contributions c ON c.id=p.contribution_id LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals l ON l.id=c.goal_id WHERE p.provider_ref=?', ref); if (!p) throw notFound('That payment'); return p; };
+    const pay = (ref: string) => { sweep(e); const p = e.db.get("SELECT p.*, c.token, c.name, coalesce(i.name,l.title,'Anything on the list') item FROM payments p JOIN contributions c ON c.id=p.contribution_id LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals l ON l.id=c.goal_id WHERE p.provider_ref=?", ref); if (!p) throw notFound('That payment'); return p; };
     r.get('/sandbox/:ref', (c) => { const p = pay(c.req.param('ref')); return c.json({ amount: p.amount, method: p.method, status: p.status, item: p.item, payer: p.payer_hint, token: p.token }); });
     r.post('/sandbox/:ref', async (c) => {
       const p = pay(c.req.param('ref')), b = await body(c, z.object({ outcome: z.enum(['approve', 'decline']) }));
       const w = await sb.simulate(p.provider_ref, b.outcome);
-      applyPaymentEvent(e, await sb.parseWebhook(w.body, w.signature));
+      applyPaymentEvent(e, await sb.parseWebhook(w.body, () => w.signature));
       return c.json({ token: p.token });
     });
   }

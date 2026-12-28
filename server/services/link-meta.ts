@@ -14,16 +14,17 @@ function product(x: any, depth = 0): any {
   return product(x['@graph'], depth + 1) ?? product(x.mainEntity, depth + 1);
 }
 export function parseLink(html: string, url: string): LinkMeta {
-  const meta: Record<string, string> = {};
-  for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
+  // This is somebody else's page, so every search below stops at the next tag: however it's written, the time taken grows only with its length.
+  html = html.slice(0, 1_000_000); const meta: Record<string, string> = {};
+  for (const [tag] of html.matchAll(/<meta\b[^<>]{0,4000}>/gi)) {
     const at = (n: string) => new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag);
     const k = at('property') ?? at('name') ?? at('itemprop'), v = at('content');
     if (k && v) meta[(k[1] ?? k[2])!.toLowerCase()] ??= decode(v[1] ?? v[2] ?? '');
   }
   let p: any = null;
-  for (const [, j] of html.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) { try { p ??= product(JSON.parse(j!)); } catch { /* malformed blocks are common */ } }
+  for (const m of html.matchAll(/<script\b([^<>]{0,1000})>/gi)) { if (p || !/application\/ld\+json/i.test(m[1]!)) continue; const from = m.index + m[0].length, to = html.indexOf('</script', from); if (to < 0) break; try { p = product(JSON.parse(html.slice(from, to))); } catch { /* malformed blocks are common */ } }
   const offer = [p?.offers].flat()[0], img = [p?.image].flat()[0];
-  const name = decode(String(p?.name ?? '')) || meta['og:title'] || decode(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '');
+  const name = decode(String(p?.name ?? '')) || meta['og:title'] || decode(/<title\b[^<>]{0,500}>([^<]{0,2000})<\/title/i.exec(html)?.[1] ?? '');
   let image = (typeof img === 'string' ? img : img?.url) || meta['og:image:secure_url'] || meta['og:image'] || meta['twitter:image'] || '';
   try { image = image && new URL(decode(image), url).href; if (!image.startsWith('https://')) image = ''; } catch { image = ''; }
   if (!name) throw new Error('Nothing readable');

@@ -1,13 +1,13 @@
 /** What a gift costs, what has been given, and taking new gifts without ever selling the same one twice. */
 import { HOLD_MINUTES, MIN_CONTRIBUTION, type Preference, rwf } from '../../shared/domain';
 import { AppError, type Env, type Row, conflict, iso, notFound, rid } from '../core/env';
-import type { PaymentEvent } from './payment-provider';
-import { LIVE, allocate, refundAllocation, release, sweepMoney } from './allocations';
-import { checkGoalGift, goalReached, goalView } from './goals';
-import { advance, cancelOrder, setStatus } from './orders';
-import { decideBy, unfinished } from './deadline';
+import { ChargeRefused, type PaymentEvent } from './payment-provider';
+import { ANY, LIVE, allocate, refundAllocation, release, roomLeft, sweepMoney } from './allocations';
+import { checkGoalGift, goalReached, goalView, listGoals } from './goals';
+import { advance, cancelOrder, finishRefund, setStatus } from './orders';
+import { decideBy, unfinished, wouldDecideBy } from './deadline';
 import { post } from './ledger';
-import { notify, tell } from './notify';
+import { notify, notifyAdmins, tell } from './notify';
 
 export interface ItemView {
   id: string; name: string; image: string; imagePos: string; source: 'partner' | 'external' | 'custom'; seller: string; url: string | null; category: string | null; productId: string | null;
@@ -50,9 +50,10 @@ export function cancelPending(e: Env, token: string) {
 const NUDGE_DAYS = 7;
 /** Gifts that never reached their price: the owner is reminded a week before, then everyone is refunded, as they were told at checkout. */
 function settleShort(e: Env) {
-  const all = unfinished(e), today = iso(e).slice(0, 10), soon = iso(e, NUDGE_DAYS * 864e5).slice(0, 10), now = all.filter((x) => x.due <= today), near = all.filter((x) => x.due > today && x.due <= soon); if (!now.length && !near.length) return;
+  const idle = e.db.all<{ registry_id: string; due: string }>("SELECT registry_id, substr(min(use_by),1,10) due FROM allocations WHERE kind='waiting' AND status='active' AND use_by<=? GROUP BY 1", iso(e, NUDGE_DAYS * 864e5));
+  const all = unfinished(e), today = iso(e).slice(0, 10), soon = iso(e, NUDGE_DAYS * 864e5).slice(0, 10), now = all.filter((x) => x.due <= today), near = [...idle, ...all].filter((x) => x.due > today && x.due <= soon); if (!now.length && !near.length) return;
   e.db.tx(() => {
-    for (const id of new Set(near.map((x) => x.registry_id))) if (e.db.run('UPDATE registries SET nudged_at=? WHERE id=? AND (nudged_at IS NULL OR nudged_at<?)', iso(e), id, iso(e, -30 * 864e5))) notify(e, e.db.get('SELECT owner_id FROM registries WHERE id=?', id)!.owner_id, 'Some shared gifts are still short', 'In a week, people who gave towards them are refunded. Until then you can pay the rest, or move money that’s flexible.', `/me/r/${id}`);
+    for (const id of new Set(near.map((x) => x.registry_id))) if (e.db.run('UPDATE registries SET nudged_at=? WHERE id=? AND (nudged_at IS NULL OR nudged_at<?)', iso(e), id, iso(e, -30 * 864e5))) notify(e, e.db.get('SELECT owner_id FROM registries WHERE id=?', id)!.owner_id, 'Some money will be sent back in a week', 'It’s for gifts that are still short, or hasn’t been put towards anything. Until then you can choose what it goes to, or pay the rest of a gift.', `/me/r/${id}?tab=money`);
     for (const x of now) {
       if (x.order_id) cancelOrder(e, x.order_id, 'The full price wasn’t reached in time', 'system');
       else for (const a of e.db.all("SELECT * FROM allocations WHERE goal_id=? AND status='active' AND payout_id IS NULL", x.goal_id)) release(e, a, 'The full price wasn’t reached in time', false);
@@ -79,7 +80,7 @@ export function getItem(e: Env, registryId: string, id: string) {
   return view(e, i);
 }
 function view(e: Env, i: Row): ItemView {
-  const base = { id: i.id, name: i.name, image: i.image, imagePos: i.image_pos, source: i.source, url: i.url, category: i.category ?? null, productId: i.product_id, qty: i.qty, priority: i.priority, note: i.note, deliveryNote: i.delivery_note ?? '', description: i.p_desc ?? i.about, pot: null };
+  const base = { id: i.id, name: i.name, image: i.image, imagePos: i.image_pos, source: i.source, url: i.url, category: i.category ?? null, productId: i.product_id, qty: i.qty, priority: i.priority, note: i.note, deliveryNote: i.delivery_note ?? '', description: i.about || (i.p_desc ?? ''), pot: null };
   if (i.source !== 'partner') {
     // One guest buys it, or several fill a pot. Whichever starts first closes the other.
     const c = e.db.get("SELECT status FROM external_claims WHERE item_id=? AND status<>'released'", i.id), g = i.goal_id ? goalView(e, i.registry_id, i.goal_id) : null, total = i.price * i.qty, raised = g?.raised ?? 0, held = g?.held ?? 0;
@@ -154,6 +155,19 @@ export async function startGift(e: Env, reg: Row, itemId: string, g: GiftInput) 
 export async function startGoalGift(e: Env, reg: Row, goalId: string, g: GiftInput) {
   return pay(e, reg, g, () => { const v = checkGoalGift(e, reg.id, goalId, g.amount); return { amount: g.amount!, item: null, order: null, goal: goalId, what: v.title }; });
 }
+/** Money for the owner to put towards anything here. It waits, is never cash, and goes back by the same date a part-paid gift would. */
+export function anyAmount(e: Env, reg: Row, items = listItems(e, reg.id), goals = listGoals(e, reg.id, false)) {
+  if (!reg.any_amount || reg.status !== 'active') return null;
+  const most = roomLeft(e, reg, items, goals); return most < MIN_CONTRIBUTION ? null : { most, by: wouldDecideBy(e, reg.event_date) };
+}
+export async function startAnyGift(e: Env, reg: Row, g: GiftInput) {
+  return pay(e, reg, { ...g, preference: 'flexible' }, () => {
+    const x = anyAmount(e, reg), amount = g.amount ?? 0; if (!x) throw conflict('Everything on this list is taken care of, so there’s nothing left for this money to go towards.', 'gone');
+    if (amount < MIN_CONTRIBUTION) throw new AppError(422, 'too_little', `The smallest contribution is ${rwf(MIN_CONTRIBUTION)}.`, { amount: `The smallest contribution is ${rwf(MIN_CONTRIBUTION)}.` });
+    if (amount > x.most) throw new AppError(422, 'too_much', `Only ${rwf(x.most)} is still needed.`, { amount: `Everything left on the list comes to ${rwf(x.most)}.` });
+    return { amount, item: null, order: null, goal: null, what: ANY };
+  });
+}
 async function pay(e: Env, reg: Row, g: GiftInput, reserve: () => { amount: number; item: string | null; order: string | null; goal: string | null; what: string }) {
   if (reg.status !== 'active') throw conflict('This registry is no longer taking gifts.');
   sweep(e);
@@ -169,22 +183,34 @@ async function pay(e: Env, reg: Row, g: GiftInput, reserve: () => { amount: numb
     const ch = await e.payments.createCharge({ reference: made.pay, amount: made.amount, currency: 'RWF', method: g.method, phone: g.phone || undefined, description: made.item });
     e.db.run("UPDATE payments SET provider_ref=?, status='pending', updated_at=? WHERE id=?", ch.providerRef, iso(e), made.pay);
     return { token: made.token, next: ch.next ?? null, providerRef: ch.providerRef };
-  } catch {
+  } catch (x) {
+    // No answer isn't the same as "no": the request may still reach their phone. If that payment arrives, our own reference finds it.
+    const refused = x instanceof ChargeRefused;
     e.db.tx(() => {
-      e.db.run("UPDATE payments SET status='failed', failure='Provider unavailable', updated_at=? WHERE id=?", iso(e), made.pay);
-      e.db.run("UPDATE contributions SET status='failed' WHERE id=?", made.id); if (made.orderId) releaseIfEmpty(e, made.orderId);
+      e.db.run("UPDATE payments SET status=?, failure=?, updated_at=? WHERE id=?", refused ? 'failed' : 'expired', refused ? 'Refused by the provider' : 'No answer from the provider', iso(e), made.pay);
+      e.db.run('UPDATE contributions SET status=? WHERE id=?', refused ? 'failed' : 'expired', made.id); if (made.orderId) releaseIfEmpty(e, made.orderId);
     });
-    throw new AppError(502, 'provider_down', 'The payment service didn’t respond. Nothing was charged, so it’s safe to try again.');
+    throw new AppError(502, 'provider_down', refused ? 'The payment service refused this payment. Nothing was charged. Check the number, or pay another way.' : 'The payment service didn’t answer. If a request appears on your phone, don’t approve it: start again here instead. If you already have, it will be counted or refunded.');
   }
 }
 /** Applies a verified provider event exactly once, however many times it is delivered. */
 export function applyPaymentEvent(e: Env, ev: PaymentEvent) {
+  if (e.db.get('SELECT 1 FROM payment_events WHERE event_id=?', ev.eventId)) return;
+  const seen = (provider: string) => e.db.run('INSERT INTO payment_events VALUES (?,?,?,?,?)', ev.eventId, provider, ev.providerRef, ev.type, iso(e));
+  if (ev.type === 'refund_succeeded' || ev.type === 'refund_failed') {
+    if (!ev.reference || !e.db.get('SELECT 1 FROM refunds WHERE id=?', ev.reference)) throw notFound('That refund');
+    return e.db.tx(() => { seen(e.payments.id); finishRefund(e, ev.reference!, ev.type === 'refund_succeeded' ? 'succeeded' : 'failed'); });
+  }
+  const p = e.db.get('SELECT * FROM payments WHERE provider_ref=?', ev.providerRef) ?? (ev.reference ? e.db.get('SELECT * FROM payments WHERE id=?', ev.reference) : undefined);
+  if (!p) throw notFound('That payment');
+  if (ev.type === 'succeeded' && ev.amount !== undefined && ev.amount !== p.amount) {
+    // Never counted, but never forgotten either: someone's money may be sitting with the provider.
+    e.db.tx(() => { seen(p.provider); e.db.run('UPDATE payments SET failure=?, updated_at=? WHERE id=?', `Wrong amount: expected ${rwf(p.amount)}, received ${rwf(ev.amount!)}`, iso(e), p.id); notifyAdmins(e, `A payment arrived with the wrong amount: ${rwf(ev.amount!)}`, `Expected ${rwf(p.amount)}. Check ${ev.providerRef} with the payment provider.`, '/admin/payments'); });
+    throw conflict(`Amount mismatch on ${ev.providerRef}: expected ${p.amount}, received ${ev.amount}.`);
+  }
   e.db.tx(() => {
-    if (e.db.get('SELECT 1 FROM payment_events WHERE event_id=?', ev.eventId)) return;
-    const p = e.db.get('SELECT * FROM payments WHERE provider_ref=?', ev.providerRef);
-    if (!p) throw notFound('That payment');
-    if (ev.type === 'succeeded' && ev.amount !== undefined && ev.amount !== p.amount) throw conflict(`Amount mismatch on ${ev.providerRef}: expected ${p.amount}, received ${ev.amount}.`);
-    e.db.run('INSERT INTO payment_events VALUES (?,?,?,?,?)', ev.eventId, p.provider, ev.providerRef, ev.type, iso(e));
+    seen(p.provider);
+    if (!p.provider_ref) e.db.run('UPDATE payments SET provider_ref=? WHERE id=?', ev.providerRef, p.id);
     if (p.status === 'succeeded') return;
     const c = e.db.get('SELECT * FROM contributions WHERE id=?', p.contribution_id)!;
     if (ev.type === 'failed') {
@@ -195,11 +221,14 @@ export function applyPaymentEvent(e: Env, ev: PaymentEvent) {
     }
     e.db.run("UPDATE payments SET status='succeeded', failure=NULL, updated_at=? WHERE id=?", iso(e), p.id);
     const goal = c.goal_id && e.db.get('SELECT * FROM goals WHERE id=?', c.goal_id);
-    post(e, p.id, [{ account: 'provider', debit: p.amount }, { account: goal ? 'goal_funds' : 'gift_funds', credit: p.amount }]);
-    const reg = e.db.get('SELECT * FROM registries WHERE id=?', c.registry_id)!, ok = c.status === 'pending' || reopen(e, c);
-    const a = allocate(e, { contribution_id: c.id, registry_id: c.registry_id, kind: goal ? 'goal' : 'item', item_id: c.item_id, order_id: c.order_id, goal_id: c.goal_id, amount: c.amount });
+    post(e, p.id, [{ account: 'provider', debit: p.amount }, { account: goal ? 'goal_funds' : c.item_id ? 'gift_funds' : 'waiting_funds', credit: p.amount }]);
+    const reg = e.db.get('SELECT * FROM registries WHERE id=?', c.registry_id)!, any = !goal && !c.item_id;
+    // An order can be cancelled while someone is paying towards it, so a payment that was expected still has to find it open.
+    const ok = (c.status === 'pending' && (!c.order_id || OPEN.includes(e.db.get('SELECT status FROM orders WHERE id=?', c.order_id)!.status))) || reopen(e, c);
+    const a = allocate(e, { contribution_id: c.id, registry_id: c.registry_id, kind: goal ? 'goal' : any ? 'waiting' : 'item', item_id: c.item_id, order_id: c.order_id, goal_id: c.goal_id, amount: c.amount, use_by: any ? `${wouldDecideBy(e, reg.event_date)}T00:00:00.000Z` : null });
     e.db.run("UPDATE contributions SET status='confirmed', confirmed_at=? WHERE id=?", iso(e), c.id);
-    if (!ok) { refundAllocation(e, a, 'Payment arrived after the reservation ended'); tell(e, c.id, 'Your payment is being refunded', 'It arrived after the reservation ended, and someone else had already given this.', true); return; }
+    if (!ok) { refundAllocation(e, a, 'Payment arrived after the reservation ended'); tell(e, c.id, 'Your payment is being refunded', 'It arrived after the reservation ended, and this could no longer be given.', true); return; }
+    if (any) { notify(e, reg.owner_id, `${c.anonymous ? 'Someone' : c.name} gave ${rwf(c.amount)} for you to choose`, 'Put it towards anything on your list.', `/me/r/${reg.id}?tab=money`); return; }
     notify(e, reg.owner_id, `${c.anonymous ? 'Someone' : c.name} gave ${rwf(c.amount)}`, `Towards ${goal ? goal.title : e.db.get('SELECT name FROM registry_items WHERE id=?', c.item_id)!.name}`, `/me/r/${reg.id}?tab=thanks`);
     if (goal) goalReached(e, goal.id); else advance(e, c.order_id);
   });
@@ -207,6 +236,7 @@ export function applyPaymentEvent(e: Env, ev: PaymentEvent) {
 /** A late payment still counts if its share of the gift is free. */
 function reopen(e: Env, c: Row) {
   if (c.goal_id) { if (!e.db.get("SELECT 1 FROM goals WHERE id=? AND status='active'", c.goal_id)) return false; const g = goalView(e, c.registry_id, c.goal_id); return g.state === 'open' && g.remaining >= c.amount; }
+  if (!c.item_id) return e.db.get('SELECT status FROM registries WHERE id=?', c.registry_id)!.status === 'active';
   const it = e.db.get("SELECT 1 FROM registry_items WHERE id=? AND status='active'", c.item_id) && getItem(e, c.registry_id, c.item_id);
   const o = e.db.get('SELECT * FROM orders WHERE id=?', c.order_id)!;
   if (!it || !['available', 'funding'].includes(it.state)) return false;

@@ -49,6 +49,7 @@ export function tryPlace(e: Env, orderId: string) {
   const o = getOrder(e, orderId);
   if (o.status !== 'fully_funded') return;
   const r = e.db.get('SELECT * FROM registries WHERE id=?', o.registry_id)!;
+  if (r.status === 'blocked') return; // Nothing is bought for a registry our team has stopped. Unblocking tries again.
   const p = e.db.get('SELECT p.*, t.status rs FROM products p JOIN retailers t ON t.id=p.retailer_id WHERE p.id=?', o.product_id)!;
   const hold = !r.delivery_area || !r.delivery_phone ? 'address' : p.stock < o.qty || p.rs !== 'active' ? 'stock' : null;
   if (hold) {
@@ -106,6 +107,9 @@ export function cancelOrder(e: Env, orderId: string, reason: string, actor: stri
   } else if (o.stock_taken) e.db.run('UPDATE products SET stock=stock+? WHERE id=?', o.qty, o.product_id);
   e.db.run('UPDATE orders SET stock_taken=0, note=? WHERE id=?', reason, o.id);
   setStatus(e, o, 'cancelled', actor, reason);
+  // Anyone still paying is let go. If their money arrives after all, it's treated as late: counted if the gift is still open, refunded if not.
+  e.db.run("UPDATE payments SET status='expired', updated_at=? WHERE status IN ('initiated','pending') AND contribution_id IN (SELECT id FROM contributions WHERE order_id=? AND status='pending')", iso(e), o.id);
+  e.db.run("UPDATE contributions SET status='expired' WHERE order_id=? AND status='pending'", o.id);
   const paid = e.db.all("SELECT * FROM allocations WHERE order_id=? AND status='active'", o.id), out = { refund: 0, waiting: 0 };
   for (const a of paid) out[release(e, a, reason, keepFlexible)] += a.amount;
   if (paid.length) {
@@ -117,9 +121,14 @@ export async function processRefund(e: Env, id: string) {
   const claimed = e.db.run("UPDATE refunds SET status='processing' WHERE id=? AND status IN ('requested','failed')", id);
   if (!claimed) throw conflict('That refund is already processing or complete.');
   const f = e.db.get('SELECT f.*, p.provider_ref FROM refunds f JOIN payments p ON p.id=f.payment_id WHERE f.id=?', id)!;
-  let status: string;
+  let status: 'succeeded' | 'processing' | 'failed';
   try { status = (await e.payments.refund({ providerRef: f.provider_ref, amount: f.amount, reference: f.id })).status; } catch { status = 'failed'; }
+  finishRefund(e, id, status); return status;
+}
+/** Records how a refund ended: at once, later from the provider's own message, or by an administrator who checked with them. */
+export function finishRefund(e: Env, id: string, status: 'succeeded' | 'processing' | 'failed') {
   e.db.tx(() => {
+    const f = e.db.get("SELECT * FROM refunds WHERE id=? AND status='processing'", id); if (!f) return;
     e.db.run('UPDATE refunds SET status=?, completed_at=? WHERE id=?', status, status === 'succeeded' ? iso(e) : null, id);
     if (status !== 'succeeded') return;
     e.db.run("UPDATE allocations SET status='refunded', ended_at=? WHERE id=?", iso(e), f.allocation_id);
@@ -130,5 +139,4 @@ export async function processRefund(e: Env, id: string) {
     const open = e.db.get<{ n: number }>("SELECT count(*) n FROM refunds WHERE order_id=? AND status<>'succeeded'", o.id)!.n;
     if (o.status === 'cancelled' && !open) setStatus(e, o, 'refunded', 'system', 'Everyone has been refunded');
   });
-  return status;
 }

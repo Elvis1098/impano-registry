@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 /**
  * partner: a product one of our shops sells. external: something on another website, added by its link. custom: anything else, described by the owner.
  * The last two are bought by guests themselves. If the owner lets people chip in, `goal_id` is the pot that money gathers in (a goal of kind 'gift'),
@@ -43,6 +43,7 @@ CREATE TABLE registries (
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','closed','blocked')),
   shortfall TEXT NOT NULL DEFAULT 'top_up' CHECK (shortfall IN ('top_up','refund')),
   delivery_name TEXT NOT NULL DEFAULT '', delivery_phone TEXT NOT NULL DEFAULT '', delivery_area TEXT NOT NULL DEFAULT '', delivery_notes TEXT NOT NULL DEFAULT '', handover TEXT NOT NULL DEFAULT '', nudged_at TEXT,
+  any_amount INTEGER NOT NULL DEFAULT 0, show_owner INTEGER NOT NULL DEFAULT 0,
   views INTEGER NOT NULL DEFAULT 0, shares INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
   CHECK (privacy <> 'private' OR access_code IS NOT NULL));
 CREATE INDEX registries_by_owner ON registries(owner_id);
@@ -81,6 +82,7 @@ CREATE TABLE audit_log (id TEXT PRIMARY KEY, actor_id TEXT NOT NULL REFERENCES u
 /** Tables whose shape changed in v2. A migration builds them beside the old ones, then swaps. */
 const REBUILT = {
   // What someone paid, what it was for, and what they allow. None of these ever change after payment.
+  // With neither a gift nor a goal, it was given for the owner to choose (always 'flexible', never cash).
   contributions: `(
   id TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, registry_id TEXT NOT NULL REFERENCES registries(id),
   item_id TEXT REFERENCES registry_items(id), order_id TEXT REFERENCES orders(id), goal_id TEXT REFERENCES goals(id),
@@ -89,7 +91,7 @@ const REBUILT = {
   anonymous INTEGER NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL CHECK (status IN ('pending','confirmed','failed','expired','refund_due','refunded')),
   hold_until TEXT NOT NULL, thanked_at TEXT, created_at TEXT NOT NULL, confirmed_at TEXT,
-  CHECK ((goal_id IS NULL) = (item_id IS NOT NULL)), CHECK ((item_id IS NULL) = (order_id IS NULL)))`,
+  CHECK (goal_id IS NULL OR item_id IS NULL), CHECK ((item_id IS NULL) = (order_id IS NULL)))`,
   refunds: `(
   id TEXT PRIMARY KEY, allocation_id TEXT UNIQUE NOT NULL REFERENCES allocations(id), payment_id TEXT NOT NULL REFERENCES payments(id), contribution_id TEXT NOT NULL REFERENCES contributions(id),
   order_id TEXT REFERENCES orders(id), amount INTEGER NOT NULL CHECK (amount > 0), reason TEXT NOT NULL,
@@ -97,7 +99,7 @@ const REBUILT = {
   disputes: `(
   id TEXT PRIMARY KEY, order_id TEXT REFERENCES orders(id), goal_id TEXT REFERENCES goals(id), contribution_id TEXT REFERENCES contributions(id), opened_by TEXT NOT NULL, topic TEXT NOT NULL, details TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','resolved')), resolution TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, resolved_at TEXT,
-  CHECK (order_id IS NOT NULL OR goal_id IS NOT NULL))`,
+  CHECK (order_id IS NOT NULL OR goal_id IS NOT NULL OR contribution_id IS NOT NULL))`,
 };
 const V2 = `
 CREATE TABLE goals (
@@ -148,7 +150,16 @@ CREATE INDEX contributions_by_registry ON contributions(registry_id);
 CREATE INDEX contributions_by_user ON contributions(user_id);
 CREATE INDEX refunds_by_contribution ON refunds(contribution_id);
 `;
-export const SCHEMA = BASE + V2 + Object.entries(REBUILT).map(([n, body]) => `CREATE TABLE ${n} ${body};`).join('\n') + REBUILT_INDEXES + V4_ALSO;
+/** Availability is worked out on every read, so each lookup it makes needs an index. */
+const V5_INDEXES = `
+CREATE INDEX IF NOT EXISTS contributions_by_hold ON contributions(status, hold_until);
+CREATE INDEX IF NOT EXISTS contributions_by_item ON contributions(item_id, status);
+CREATE INDEX IF NOT EXISTS allocations_by_item ON allocations(item_id, status);
+CREATE INDEX IF NOT EXISTS allocations_waiting ON allocations(kind, status, use_by);
+CREATE INDEX IF NOT EXISTS claims_by_item ON external_claims(item_id);
+CREATE INDEX IF NOT EXISTS items_by_product ON registry_items(product_id);
+`;
+export const SCHEMA = BASE + V2 + Object.entries(REBUILT).map(([n, body]) => `CREATE TABLE ${n} ${body};`).join('\n') + REBUILT_INDEXES + V4_ALSO + V5_INDEXES;
 
 /**
  * v1 knew one place for each contribution: the gift it was paid towards. Those people were never asked whether their money
@@ -192,6 +203,15 @@ DROP TABLE registry_items; ALTER TABLE new_registry_items RENAME TO registry_ite
 CREATE INDEX items_by_registry ON registry_items(registry_id, status);
 PRAGMA user_version = 4;
 `;
+/** v5: money given for the owner to choose. Owners of earlier registries haven't been asked about it, or about showing their name, so both start off. */
+const TO_V5 = `
+ALTER TABLE registries ADD COLUMN any_amount INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE registries ADD COLUMN show_owner INTEGER NOT NULL DEFAULT 0;
+${(['contributions', 'disputes'] as const).map((n) => `CREATE TABLE new_${n} ${REBUILT[n]}; INSERT INTO new_${n} SELECT * FROM ${n}; DROP TABLE ${n}; ALTER TABLE new_${n} RENAME TO ${n};`).join('\n')}
+${REBUILT_INDEXES.replace(/^.*refunds.*$/m, '')}
+${V5_INDEXES}
+PRAGMA user_version = 5;
+`;
 export function migrate(db: { exec(s: string): void; get<T>(s: string): T | undefined }) {
   let v = db.get<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0;
   if (v === 0) { db.exec(SCHEMA); db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`); return true; }
@@ -205,6 +225,7 @@ export function migrate(db: { exec(s: string): void; get<T>(s: string): T | unde
   if (v === 1) rebuild(2, TO_V2);
   if (v === 2) { db.exec(`BEGIN;${TO_V3};PRAGMA user_version = 3;COMMIT`); v = 3; }
   if (v === 3) rebuild(4, TO_V4);
+  if (v === 4) rebuild(5, TO_V5);
   if (v !== SCHEMA_VERSION) throw new Error(`Database is at schema v${v}; this build expects v${SCHEMA_VERSION}.`);
   return false;
 }

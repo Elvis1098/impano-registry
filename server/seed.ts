@@ -67,7 +67,7 @@ export async function seedDemo(e: Env) {
 
   const reg = (owner: string, o: { slug: string; occasion: string; title: string; hosts: string; story: string; inDays: number; cover: string; privacy?: string; code?: string; area?: string; views: number; shares: number; status?: string }) => {
     const id = `rg_${rid()}`, d = new Date(real + o.inDays * 864e5).toISOString().slice(0, 10);
-    e.db.run('INSERT INTO registries (id,slug,owner_id,occasion,title,hosts,story,event_date,cover,privacy,access_code,status,delivery_name,delivery_phone,delivery_area,delivery_notes,views,shares,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    e.db.run('INSERT INTO registries (id,slug,owner_id,occasion,title,hosts,story,event_date,cover,privacy,access_code,status,delivery_name,delivery_phone,delivery_area,delivery_notes,views,shares,any_amount,show_owner,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,1,?)',
       id, o.slug, owner, o.occasion, o.title, o.hosts, o.story, d, `/img/s/${o.cover}.jpg`, o.privacy ?? 'public', o.code ?? null, o.status ?? 'active', o.area ? o.hosts : '', o.area ? '+250788000199' : '', o.area ?? '', o.area ? 'Call on arrival' : '', o.views, o.shares, iso(e));
     return id;
   };

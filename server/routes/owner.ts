@@ -9,7 +9,7 @@ import { unfinished } from '../services/deadline';
 import { tell } from '../services/notify';
 import { getItem, listItems } from '../services/gifting';
 import { type MoveRequest, moneyMap, moveMoney, planMove, showPlan, withdraw } from '../services/allocations';
-import { addGoal, editGoal, giftPot, goalUpdates, ownerGoals, postUpdate, removeGoal, requestPayout, syncPot } from '../services/goals';
+import { addGoal, announce, editGoal, giftPot, goalUpdates, ownerGoals, postUpdate, removeGoal, requestPayout, syncPot } from '../services/goals';
 import { givers, owned, ownerItems, ownerView, uniqueSlug } from '../services/registries';
 import { cancelOrder, retryHeld } from '../services/orders';
 
@@ -29,7 +29,7 @@ const schemas = (e: Env) => {
   ]);
   const details = z.object({
     occasion: z.enum(OCCASIONS.map((o) => o.id) as [string, ...string[]]), title: text(80, 'Give your registry a title.'), hosts: text(80, 'Tell guests who it’s for.'), story: text(1200).default(''),
-    eventDate: date.default(''), cover: image.default(''), coverPos: position, privacy: z.enum(['public', 'unlisted', 'private']).default('unlisted'),
+    eventDate: date.default(''), cover: image.default(''), coverPos: position, privacy: z.enum(['public', 'unlisted', 'private']).default('unlisted'), anyAmount: z.boolean().default(false), showOwner: z.boolean().default(false),
   });
   const goalIn = z.object({
     kind: z.enum(GOAL_KINDS.map((k) => k.id) as [string, ...string[]], { error: 'Choose what kind of goal it is.' }), title: text(80, 'Say what you’re raising money for.'), why: text(1200).default(''), target,
@@ -43,6 +43,9 @@ const move = z.object({ from: spot, to: spot, amount: z.number({ error: 'Enter a
 export function ownerRoutes(e: Env) {
   const r = new Hono<Vars>(), { image, itemIn, details, goalIn } = schemas(e);
   r.use('*', async (c, next) => { me(c); await next(); });
+  // A blocked registry can be looked at, but nothing about it can change, and none of its money can move.
+  const notBlocked = async (c: C, next: () => Promise<void>) => { if (c.req.method !== 'GET' && owned(e, me(c).id, c.req.param('id')!).status === 'blocked') throw conflict('This registry has been blocked by our team. Contact support.'); await next(); };
+  r.use('/registries/:id', notBlocked); r.use('/registries/:id/*', notBlocked);
   const potOk = (on: boolean, total: number) => { if (on && total < MIN_POT) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { price: total ? `People can chip in for gifts from ${MIN_POT.toLocaleString('en')} RWF.` : 'Enter roughly what it costs, so people know how much to give.' }); };
   const addItem = (regId: string, i: z.output<ReturnType<typeof schemas>['itemIn']>) => {
     const pos = e.db.get<{ n: number }>('SELECT count(*) n FROM registry_items WHERE registry_id=?', regId)!.n, id = `it_${rid()}`;
@@ -64,8 +67,8 @@ export function ownerRoutes(e: Env) {
   r.post('/registries', limit(e, 'create', 20, 60_000), async (c) => {
     const b = await body(c, details.extend({ items: z.array(itemIn).max(100).default([]), goals: z.array(goalIn).max(10).default([]) })), id = `rg_${rid()}`;
     const row = e.db.tx(() => {
-      e.db.run('INSERT INTO registries (id,slug,owner_id,occasion,title,hosts,story,event_date,cover,cover_pos,privacy,access_code,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        id, uniqueSlug(e, b.title), me(c).id, b.occasion, b.title, b.hosts, b.story, b.eventDate || null, b.cover || `/img/s/${occasion(b.occasion).cover}.jpg`, b.cover ? b.coverPos : CENTRE, b.privacy, b.privacy === 'private' ? code() : null, iso(e));
+      e.db.run('INSERT INTO registries (id,slug,owner_id,occasion,title,hosts,story,event_date,cover,cover_pos,privacy,access_code,any_amount,show_owner,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        id, uniqueSlug(e, b.title, b.privacy === 'unlisted'), me(c).id, b.occasion, b.title, b.hosts, b.story, b.eventDate || null, b.cover || `/img/s/${occasion(b.occasion).cover}.jpg`, b.cover ? b.coverPos : CENTRE, b.privacy, b.privacy === 'private' ? code() : null, b.anyAmount ? 1 : 0, b.showOwner ? 1 : 0, iso(e));
       for (const i of b.items) addItem(id, i);
       for (const g of b.goals) addGoal(e, id, g);
       return owned(e, me(c).id, id);
@@ -79,12 +82,12 @@ export function ownerRoutes(e: Env) {
     const g = owned(e, me(c).id, c.req.param('id'));
     const b = await body(c, details.partial().extend({ status: z.enum(['active', 'closed']).optional(), shortfall: z.enum(['top_up', 'refund']).optional(), handover: text(300).optional(), newCode: z.boolean().optional(),
       delivery: z.object({ name: text(80, 'Who should the shop ask for?'), phone: phoneOpt.refine((v) => v !== '', 'The shop needs a number to call.'), area: text(200, 'Where should gifts go?'), notes: text(300).default('') }).optional() }).strict());
-    if (g.status === 'blocked') throw conflict('This registry has been blocked by our team. Contact support.');
     // zod fills defaults for absent keys, so only apply what was actually sent.
     const sent = new Set(Object.keys(await c.req.json()));
     const set: Row = {};
     const map: Record<string, string> = { occasion: 'occasion', title: 'title', hosts: 'hosts', story: 'story', cover: 'cover', coverPos: 'cover_pos', privacy: 'privacy', status: 'status', shortfall: 'shortfall', handover: 'handover' };
     for (const [k, col] of Object.entries(map)) if (sent.has(k)) set[col] = (b as Row)[k];
+    if (sent.has('anyAmount')) set.any_amount = b.anyAmount ? 1 : 0; if (sent.has('showOwner')) set.show_owner = b.showOwner ? 1 : 0;
     const moved = sent.has('eventDate') && (b.eventDate || null) !== g.event_date; if (moved) set.event_date = b.eventDate || null;
     // A default picture follows the occasion; a chosen one never changes by itself.
     const usual = (o: string) => `/img/s/${occasion(o).cover}.jpg`;
@@ -116,6 +119,9 @@ export function ownerRoutes(e: Env) {
         if (!price && (it.source === 'external' || paid)) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { price: 'Enter a price.' });
         const web = b.url === undefined ? it.url : b.url || null; if (it.source === 'external' && !web) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { url: 'This gift came from a link, so it needs one.' });
         const image = b.image ?? it.image, imagePos = sent.imagePos === undefined ? it.imagePos : b.imagePos!; if (!taken) potOk(on, price * qty);
+        // The people who paid chose this from its description, so they hear about anything that changes in it.
+        const news = paid && it.pot && [(b.about ?? it.description) !== it.description && 'its description', web !== it.url && 'its link', (b.seller ?? it.seller) !== it.seller && 'where it’s from', image !== it.image && 'its photo'].filter(Boolean);
+        if (news && news.length) announce(e, e.db.get('SELECT * FROM goals WHERE id=?', it.pot!.id)!, 'change', `${g.hosts} changed ${news.join(' and ')}. It’s still ${it.name}, and your money is still only used as you agreed.`);
         const pot = taken ? it.pot?.id ?? null : syncPot(e, g.id, { goalId: it.pot?.id ?? null, name, image, imagePos, total: price * qty, on });
         e.db.run('UPDATE registry_items SET name=?,about=?,image=?,image_pos=?,price=?,url=?,seller=?,qty=?,priority=?,note=?,goal_id=? WHERE id=?', name, b.about ?? it.description, image, imagePos, price, web, b.seller ?? it.seller, qty, b.priority ?? it.priority, b.note ?? it.note, pot, it.id);
         return;

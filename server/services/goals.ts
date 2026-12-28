@@ -61,9 +61,11 @@ export function syncPot(e: Env, regId: string, i: { goalId: string | null; name:
   editGoal(e, regId, i.goalId, { title: i.name, image: i.image, imagePos: i.imagePos, ...(i.total ? { target: i.total } : {}), ...(busy ? {} : { status: i.on ? 'active' as const : 'closed' as const }) });
   return i.goalId;
 }
+/** Whether anyone has been asked, and hasn't answered, about moving money to this. */
+export const beingAskedAbout = (e: Env, id: string) => !!e.db.get("SELECT 1 FROM reallocations WHERE status='asking' AND to_id=?", id);
 /** Everyone whose money is in this goal now. */
 const people = (e: Env, id: string) => e.db.all<{ id: string }>("SELECT DISTINCT contribution_id id FROM allocations WHERE goal_id=? AND status='active'", id).map((x) => x.id);
-function announce(e: Env, g: Row, kind: 'note' | 'change', body: string) {
+export function announce(e: Env, g: Row, kind: 'note' | 'change', body: string) {
   e.db.run('INSERT INTO goal_updates VALUES (?,?,?,?,?)', `gu_${rid()}`, g.id, kind, body, iso(e));
   for (const c of people(e, g.id)) tell(e, c, kind === 'note' ? `News about ${g.title}` : `${g.title} has changed`, body);
 }
@@ -74,6 +76,8 @@ function announce(e: Env, g: Row, kind: 'note' | 'change', body: string) {
 export function editGoal(e: Env, regId: string, id: string, b: Partial<GoalInput> & { status?: 'active' | 'closed' }) {
   e.db.tx(() => {
     const g = row(e, regId, id), v = view(e, g), busy = v.raised + v.held > 0, set: Row = {};
+    // Someone deciding whether their money may come here was told this name, so it has to still be this when they answer.
+    if (b.title !== undefined && b.title !== g.title && !busy && beingAskedAbout(e, id)) throw new AppError(422, 'fixed', 'You’ve asked people to move their money to this, so its name can’t change until they’ve answered. You can withdraw the question first.', { title: 'Fixed while people are deciding.', name: 'Fixed while people are deciding.' });
     if (busy && ((b.title !== undefined && b.title !== g.title) || (b.kind !== undefined && b.kind !== g.kind))) throw new AppError(422, 'fixed', 'People have already given towards this, so what it’s for can’t change. Add a new goal and move the money instead.', { title: 'Fixed, because people have already given towards it.', name: 'Fixed, because people have already given towards it.' });
     if (busy && b.visibility === 'private' && g.visibility === 'public') throw conflict('People have already given towards this, so it stays where they can find it.');
     if (b.target !== undefined && b.target !== g.target) {
@@ -140,6 +144,8 @@ export function requestPayout(e: Env, reg: Row, goalId: string, b: { amount: num
     // Givers were told their money waits until the price is covered. Buying it sooner needs the owner to say where the rest comes from.
     const short = isGift(g) ? g.target - g.raised : 0;
     if (short > 0 && !g.topped) {
+      // Whatever people gave has to be used in this payment: anything left behind would have no price to wait for and no refund date.
+      if (b.topUp && b.amount !== most) throw new AppError(422, 'use_all', `Use all of the ${rwf(most)} people gave, and pay only what’s missing yourself.`, { amount: `This has to be ${rwf(most)}, so that nobody’s gift is left over.` });
       if (!b.topUp) throw new AppError(422, 'short', `${rwf(short)} is still missing. If the price has dropped, change it on the gift. If you’ll pay the rest yourself, tick the box to say so.`, { topUp: `The price is ${rwf(g.target)} and ${rwf(g.raised)} is there.` });
       e.db.run('UPDATE goals SET topped=? WHERE id=?', short, goalId); announce(e, e.db.get('SELECT * FROM goals WHERE id=?', goalId)!, 'change', `${reg.hosts} will pay the last ${rwf(short)}, so the gift can be bought now`);
     }

@@ -5,14 +5,16 @@ import { openSqlite } from '../../server/node/sqlite';
 import { seedDemo } from '../../server/seed';
 import { SandboxProvider } from '../../server/services/payment-provider';
 import type { Env } from '../../server/core/env';
+let worlds = 0;
 export async function world() {
+  const id = worlds++;
   let now = Date.UTC(2026, 11, 22, 9); const db = openSqlite(':memory:'); migrate(db);
   const pay = new SandboxProvider('test-secret');
   const env: Env = { db, demo: true, secureCookies: false, clock: { now: () => now }, fetchLink: null, payments: pay, storage: { async saveImage() { return '/uploads/x.png'; } } };
   await seedDemo(env);
   const jar: Record<string, string | undefined> = {}; let who = 'guest', n = 0;
   const t: SessionTransport = { read: () => jar[who], write: (_c, tok) => { jar[who] = tok; }, clear: () => { delete jar[who]; } };
-  const app = createApi(env, t, () => `client-${n++}`);
+  const app = createApi(env, t, () => `client-${id}-${n++}`);
   /** Calls the API as a named person; each keeps their own session. */
   const as = (person: string) => async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     who = person; const r = await app.fetch(new Request(`http://impano.test/api${path}`, { method, headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }));

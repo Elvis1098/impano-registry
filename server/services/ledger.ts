@@ -57,6 +57,7 @@ export function recordPayout(e: Env, retailerId: string, reference: string) {
 export function payable(e: Env, retailerId: string) {
   const records = e.db.all<{ id: string; base: number; amount: number }>(
     `SELECT cr.id, cr.base, cr.amount FROM commission_records cr WHERE cr.retailer_id=? AND cr.payout_id IS NULL
-     AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.order_id=cr.order_id AND d.status='open')`, retailerId);
+     AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.status='open' AND ((d.contribution_id IS NULL AND d.order_id=cr.order_id)
+       OR EXISTS (SELECT 1 FROM allocations a WHERE a.contribution_id=d.contribution_id AND a.order_id=cr.order_id AND a.status IN ('active','spent'))))`, retailerId);
   return { records, amount: records.reduce((s, r) => s + r.base - r.amount, 0) };
 }

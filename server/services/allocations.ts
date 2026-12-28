@@ -11,8 +11,9 @@
  */
 import { CONSENT_DAYS, WAITING_DAYS, rwf } from '../../shared/domain';
 import { AppError, type Env, type Row, conflict, iso, notFound, rid } from '../core/env';
-import { getItem, openOrder } from './gifting';
-import { goalView, goalReached } from './goals';
+import { type ItemView, getItem, openOrder } from './gifting';
+import { type GoalView, goalView, goalReached } from './goals';
+import { decideBy } from './deadline';
 import { post } from './ledger';
 import { notify, tell } from './notify';
 import { advance, cancelOrder, confirmedTotal, getOrder, setStatus } from './orders';
@@ -21,19 +22,21 @@ export type Spot = { kind: 'item' | 'goal' | 'waiting'; id: string };
 /** Money that has arrived and not gone back. "Spent" means the shop delivered, or a goal's payee was paid. */
 /** True for money in the pot behind a gift, which counts as a gift wherever gifts and goals are added up. */
 export const POT = "EXISTS (SELECT 1 FROM goals pot WHERE pot.id=a.goal_id AND pot.kind='gift')";
+/** What money is for when the giver left the choice to the owner. */
+export const ANY = 'Anything on the list';
 export const LIVE = "('active','spent')";
 const FUND = { item: 'gift_funds', goal: 'goal_funds', waiting: 'waiting_funds' } as const;
 export const fundOf = (a: Row) => FUND[a.kind as Spot['kind']];
 
-type NewAllocation = { contribution_id: string; registry_id: string; kind: Spot['kind']; item_id?: string | null; order_id?: string | null; goal_id?: string | null; amount: number; parent_id?: string | null; reallocation_id?: string | null; reason?: string; use_by?: string | null };
+type NewAllocation = { contribution_id: string; registry_id: string; kind: Spot['kind']; item_id?: string | null; order_id?: string | null; goal_id?: string | null; amount: number; parent_id?: string | null; reallocation_id?: string | null; reason?: string; use_by?: string | null; created_at?: string };
 export function allocate(e: Env, a: NewAllocation): Row {
   const id = `al_${rid()}`;
   e.db.run('INSERT INTO allocations (id,contribution_id,registry_id,kind,item_id,order_id,goal_id,amount,parent_id,reallocation_id,reason,use_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-    id, a.contribution_id, a.registry_id, a.kind, a.item_id ?? null, a.order_id ?? null, a.goal_id ?? null, a.amount, a.parent_id ?? null, a.reallocation_id ?? null, a.reason ?? '', a.use_by ?? null, iso(e));
+    id, a.contribution_id, a.registry_id, a.kind, a.item_id ?? null, a.order_id ?? null, a.goal_id ?? null, a.amount, a.parent_id ?? null, a.reallocation_id ?? null, a.reason ?? '', a.use_by ?? null, a.created_at ?? iso(e));
   return e.db.get('SELECT * FROM allocations WHERE id=?', id)!;
 }
 const end = (e: Env, id: string, status: string) => e.db.run('UPDATE allocations SET status=?, ended_at=? WHERE id=?', status, iso(e), id);
-/** Returns a row worth exactly `amount`. The rest, if any, stays where it was as its own row. */
+/** Returns a row worth exactly `amount`. The rest, if any, stays where it was as its own row. Both keep the original date, because refund dates count from it. */
 export function carve(e: Env, a: Row, amount: number): Row {
   if (amount === a.amount) return a;
   if (amount <= 0 || amount > a.amount) throw new Error(`Can’t take ${amount} from an allocation of ${a.amount}`);
@@ -54,7 +57,11 @@ export function refundAllocation(e: Env, a: Row, reason: string) {
   const id = `rf_${rid()}`;
   e.db.run('INSERT INTO refunds VALUES (?,?,?,?,?,?,?,?,?,?)', id, a.id, p.id, a.contribution_id, a.order_id, a.amount, reason, 'requested', iso(e), null);
   post(e, id, [{ account: fundOf(a), debit: a.amount }, { account: 'refunds_due', credit: a.amount }]);
-  settleContribution(e, a.contribution_id);
+  settleContribution(e, a.contribution_id); fellShort(e, a);
+}
+/** Money left a goal or a pot. If that takes it below its target again, it hasn't been reached any more. */
+function fellShort(e: Env, a: Row) {
+  if (a.goal_id) e.db.run(`UPDATE goals SET reached_at=NULL WHERE id=?1 AND reached_at IS NOT NULL AND target>(SELECT coalesce(sum(amount),0) FROM allocations WHERE goal_id=?1 AND status IN ${LIVE})`, a.goal_id);
 }
 /**
  * What happens to a contribution when the thing it was for falls through. Flexible money can wait for the owner to choose
@@ -65,8 +72,8 @@ export function release(e: Env, a: Row, reason: string, keepFlexible: boolean) {
   if (!keepFlexible || c.preference !== 'flexible') { refundAllocation(e, a, reason); tell(e, a.contribution_id, `Your ${rwf(a.amount)} is being refunded`, reason, true); return 'refund'; }
   end(e, a.id, 'moved');
   const w = allocate(e, { contribution_id: a.contribution_id, registry_id: a.registry_id, kind: 'waiting', amount: a.amount, parent_id: a.id, reason, use_by: iso(e, WAITING_DAYS * 864e5) });
-  post(e, w.id, [{ account: fundOf(a), debit: a.amount }, { account: 'waiting_funds', credit: a.amount }]);
-  tell(e, a.contribution_id, `Your ${rwf(a.amount)} is waiting for a new home`, `${reason}. You said it could be used for something else on the registry. If nothing is chosen within ${WAITING_DAYS} days, you’ll be refunded.`);
+  post(e, w.id, [{ account: fundOf(a), debit: a.amount }, { account: 'waiting_funds', credit: a.amount }]); fellShort(e, a);
+  tell(e, a.contribution_id, `Your ${rwf(a.amount)} is waiting for a new choice`, `${reason}. You said it could be used for something else on the registry. If nothing is chosen within ${WAITING_DAYS} days, you’ll be refunded.`);
   return 'waiting';
 }
 
@@ -80,7 +87,7 @@ function movableAt(e: Env, registryId: string, from: Spot): Row[] {
 interface Place { kind: Spot['kind']; id: string; name: string; image: string; total: number; raised: number; remaining: number; open: boolean; why?: string; /** A pot behind a gift, which people know as that gift. */ gift?: boolean }
 /** A gift or goal as somewhere money can come from or go to. */
 function place(e: Env, reg: Row, s: Spot, asTarget: boolean): Place {
-  if (s.kind === 'waiting') return { kind: 'waiting', id: '', name: 'Waiting for a new home', image: '', total: 0, raised: movableAt(e, reg.id, s).reduce((n, a) => n + a.amount, 0), remaining: 0, open: !asTarget };
+  if (s.kind === 'waiting') return { kind: 'waiting', id: '', name: 'Money to place', image: '', total: 0, raised: movableAt(e, reg.id, s).reduce((n, a) => n + a.amount, 0), remaining: 0, open: !asTarget };
   if (s.kind === 'goal') {
     const g = goalView(e, reg.id, s.id);
     const why = g.visibility === 'private' ? 'Only goals shown on your registry can receive it, so that givers can see where it went.' : g.state !== 'open' ? (g.kind === 'gift' ? 'It isn’t collecting money.' : 'This goal isn’t collecting.') : undefined;
@@ -89,6 +96,16 @@ function place(e: Env, reg: Row, s: Spot, asTarget: boolean): Place {
   const i = getItem(e, reg.id, s.id);
   const why = i.source !== 'partner' ? 'Guests buy this one themselves.' : i.state === 'gifted' ? 'It’s already fully funded.' : i.state === 'unavailable' ? 'The shop is out of stock.' : i.state === 'reserved' || !i.remaining ? 'A guest is paying for it now.' : undefined;
   return { kind: 'item', id: i.id, name: i.name, image: i.image, total: asTarget ? i.share : i.total, raised: asTarget ? i.raised : i.given, remaining: i.remaining, open: !asTarget || !why, why };
+}
+/**
+ * The most that could still be put to use on this registry. "Any amount" money is never taken beyond it, because whatever
+ * couldn't be used would only have to be sent back.
+ */
+export function roomLeft(e: Env, reg: Row, items: ItemView[], goals: GoalView[]) {
+  const gifts = items.filter((i) => ['available', 'funding'].includes(i.state)).reduce((n, i) => n + (i.source !== 'partner' ? i.remaining : i.raised + i.held > 0 && i.group ? i.remaining + i.left * i.price : i.left * i.price), 0);
+  const open = goals.filter((g) => g.state === 'open' && g.visibility === 'public').reduce((n, g) => n + g.remaining, 0);
+  const waiting = e.db.get<{ n: number }>("SELECT (SELECT coalesce(sum(amount),0) FROM allocations WHERE registry_id=?1 AND kind='waiting' AND status='active') + (SELECT coalesce(sum(amount),0) FROM contributions WHERE registry_id=?1 AND status='pending' AND item_id IS NULL AND goal_id IS NULL) n", reg.id)!.n;
+  return Math.max(0, gifts + open - waiting);
 }
 /** Everything the owner's money page needs: where money is, how much could move, and where it could go. */
 export function moneyMap(e: Env, reg: Row) {
@@ -102,7 +119,7 @@ export function moneyMap(e: Env, reg: Row) {
     const p = place(e, reg, s, false), can = movableAt(e, reg.id, s), sum = (f: (a: Row) => boolean) => can.filter(f).reduce((n, a) => n + a.amount, 0);
     const split = e.db.all<{ preference: string; n: number }>(`SELECT c.preference, sum(a.amount) n FROM allocations a JOIN contributions c ON c.id=a.contribution_id WHERE a.registry_id=? AND a.kind=? AND a.status IN ${LIVE} AND ifnull(a.item_id,ifnull(a.goal_id,''))=? GROUP BY 1`, reg.id, s.kind, s.id);
     return { ...p, flexible: split.find((x) => x.preference === 'flexible')?.n ?? 0, specific: split.find((x) => x.preference === 'specific')?.n ?? 0,
-      canMove: sum((a) => a.preference === 'flexible'), canAsk: sum((a) => a.preference === 'specific' && !a.asked), askPeople: new Set(can.filter((a) => a.preference === 'specific' && !a.asked).map((a) => a.contribution_id)).size, asked: sum((a) => a.preference === 'specific' && !!a.asked) };
+      firstTime: s.kind === 'waiting' && can.length > 0 && can.every((a) => !a.reason), canMove: sum((a) => a.preference === 'flexible'), canAsk: sum((a) => a.preference === 'specific' && !a.asked), askPeople: new Set(can.filter((a) => a.preference === 'specific' && !a.asked).map((a) => a.contribution_id)).size, asked: sum((a) => a.preference === 'specific' && !!a.asked) };
   }).filter((p) => (p.kind === 'goal' && !p.gift) || p.raised > 0);
   const targets = [
     ...e.db.all("SELECT id FROM registry_items WHERE registry_id=? AND status='active' AND source='partner'", reg.id).map((x) => place(e, reg, { kind: 'item', id: x.id }, true)),
@@ -141,12 +158,14 @@ export function planMove(e: Env, reg: Row, m: MoveRequest) {
 }
 export const showPlan = ({ taking: _t, asking, ...p }: ReturnType<typeof planMove>) => ({ ...p, askNames: asking.map((a) => (a.anonymous ? null : a.name)) });
 
+/** A move starts a new refund date, so the person is told what it is. */
+const by = (e: Env, a: Row) => { const d = a.order_id ? decideBy(e, 'order', a.order_id) : e.db.get("SELECT 1 FROM goals WHERE id=? AND kind='gift'", a.goal_id) ? decideBy(e, 'goal', a.goal_id) : null; return d ? ` If its price isn’t covered by ${d.split('-').reverse().join('/')}, you’ll be refunded.` : ''; };
 function shift(e: Env, a: Row, amount: number, to: Spot, reallocationId: string, reason: string) {
   const part = carve(e, a, amount), reg = e.db.get('SELECT * FROM registries WHERE id=?', a.registry_id)!;
   end(e, part.id, 'moved');
   const orderId = to.kind === 'item' ? openOrder(e, reg, getItem(e, reg.id, to.id)).id as string : null;
   const n = allocate(e, { contribution_id: a.contribution_id, registry_id: a.registry_id, kind: to.kind, item_id: to.kind === 'item' ? to.id : null, order_id: orderId, goal_id: to.kind === 'goal' ? to.id : null, amount, parent_id: part.id, reallocation_id: reallocationId, reason });
-  post(e, n.id, [{ account: fundOf(a), debit: amount }, { account: FUND[to.kind], credit: amount }]);
+  post(e, n.id, [{ account: fundOf(a), debit: amount }, { account: FUND[to.kind], credit: amount }]); fellShort(e, a);
   return n;
 }
 /** After money leaves an order: it goes back to collecting, or closes if nothing is left. Nobody is refunded by this. */
@@ -177,7 +196,7 @@ export function moveMoney(e: Env, reg: Row, m: MoveRequest, stamp: string, userI
     for (const t of p.taking) {
       const n = shift(e, t.a, t.amount, m.to, id, m.reason);
       e.db.run('INSERT INTO reallocation_parts VALUES (?,?,?,?,?,?,?,?,?)', `rp_${rid()}`, id, t.a.contribution_id, n.id, t.amount, t.amount, 'pre_agreed', iso(e), iso(e));
-      tell(e, t.a.contribution_id, `${rwf(t.amount)} of your gift is now for ${p.to.name}`, `${reg.hosts} moved it from ${m.from.kind === 'waiting' ? 'money waiting for a new home' : p.from.name}, as you allowed when you gave.${why}`, true);
+      tell(e, t.a.contribution_id, `${rwf(t.amount)} of your gift is now for ${p.to.name}`, `${reg.hosts} moved it from ${m.from.kind === 'waiting' ? 'money waiting for them to choose' : p.from.name}, as you allowed when you gave.${why}${by(e, n)}`, true);
     }
     for (const a of p.asking) {
       e.db.run('INSERT INTO reallocation_parts VALUES (?,?,?,?,?,?,?,?,?)', `rp_${rid()}`, id, a.contribution_id, a.id, a.amount, 0, 'waiting', null, iso(e));
@@ -189,9 +208,11 @@ export function moveMoney(e: Env, reg: Row, m: MoveRequest, stamp: string, userI
 }
 /** Goals keep a public history, so money arriving or leaving is written there too. */
 function logGoalChange(e: Env, m: { from: Spot; to: Spot }, amount: number, from: string, to: string) {
+  // What a private goal is called is for the people who have its link, not for everyone who can see the other one.
+  const open = (s: Spot, name: string) => (s.kind === 'goal' && e.db.get("SELECT 1 FROM goals WHERE id=? AND visibility='private'", s.id) ? 'another goal' : name);
   const add = (goal: string, body: string) => e.db.run('INSERT INTO goal_updates VALUES (?,?,?,?,?)', `gu_${rid()}`, goal, 'change', body, iso(e));
-  if (m.from.kind === 'goal') add(m.from.id, `${rwf(amount)} moved to ${to}`);
-  if (m.to.kind === 'goal') add(m.to.id, `${rwf(amount)} moved here from ${m.from.kind === 'waiting' ? 'a gift that fell through' : from}`);
+  if (m.from.kind === 'goal') add(m.from.id, `${rwf(amount)} moved to ${open(m.to, to)}`);
+  if (m.to.kind === 'goal') add(m.to.id, `${rwf(amount)} moved here from ${m.from.kind === 'waiting' ? 'money that was waiting for a choice' : open(m.from, from)}`);
 }
 /** The open question for a contribution, if there is one that can still be answered. */
 export function openQuestion(e: Env, contributionId: string) {
@@ -209,7 +230,8 @@ export function answer(e: Env, contributionId: string, partId: string, choice: '
     if (!a) throw conflict(`This money has already been used for ${m.from_name}, so it can’t move now.`, 'used');
     let moved = 0, note: string;
     if (choice === 'agree') {
-      const t = place(e, reg, to, true); if (!t.open || !t.remaining) throw conflict(`${m.to_name} doesn’t need any more, so your gift stays where it is.`, 'full');
+      const t = place(e, reg, to, true); if (t.name !== m.to_name) throw conflict(`${m.to_name} has since been changed to ${t.name}, so your gift stays where it is.`, 'changed');
+      if (!t.open || !t.remaining) throw conflict(`${m.to_name} doesn’t need any more, so your gift stays where it is.`, 'full');
       moved = Math.min(a.amount, t.remaining);
       if (to.kind === 'item') e.db.run('UPDATE registry_items SET group_enabled=1 WHERE id=?', to.id);
       const n = shift(e, a, moved, to, m.id, m.reason); e.db.run('UPDATE reallocation_parts SET allocation_id=? WHERE id=?', n.id, q.id);
@@ -242,7 +264,7 @@ export function sweepMoney(e: Env) {
   if (!late.length && !due.length) return;
   e.db.tx(() => {
     for (const q of late) { e.db.run('UPDATE reallocation_parts SET decision=?, decided_at=? WHERE id=?', q.out_of_time ? 'no_answer' : 'void', now, q.id); if (q.out_of_time) tell(e, q.contribution_id, 'Your gift stays where it is', `You didn’t answer in time, so nothing has moved from ${q.from_name}.`); finishMove(e, q.reallocation_id); }
-    for (const a of due) release(e, a, 'Nothing else was chosen in time', false);
+    for (const a of due) release(e, a, 'Nothing was chosen in time', false);
   });
 }
 
@@ -255,15 +277,15 @@ function moves(e: Env, registryId: string) {
 }
 /** Where the money from one contribution is now, in plain terms. */
 export function whereabouts(e: Env, contributionId: string) {
-  return e.db.all(`SELECT a.kind, a.status, a.amount, a.use_by useBy, a.item_id itemId, a.goal_id goalId, g.kind='gift' pot, coalesce(i.name,g.title,'Waiting for a new home') name, o.status orderStatus, o.number orderNumber, y.status payoutStatus, y.payee
+  return e.db.all(`SELECT a.kind, a.status, a.amount, a.use_by useBy, a.item_id itemId, a.goal_id goalId, g.kind='gift' pot, coalesce(i.name,g.title,CASE WHEN a.reason='' THEN 'Waiting for them to choose' ELSE 'Waiting for a new choice' END) name, o.status orderStatus, o.number orderNumber, y.status payoutStatus, y.payee
     FROM allocations a LEFT JOIN registry_items i ON i.id=a.item_id LEFT JOIN goals g ON g.id=a.goal_id LEFT JOIN orders o ON o.id=a.order_id LEFT JOIN goal_payouts y ON y.id=a.payout_id
     WHERE a.contribution_id=? AND a.status NOT IN ('split','moved') ORDER BY a.created_at`, contributionId);
 }
 /** The complete story of one contribution, oldest first. The same record is shown to the giver and to administrators. */
 export function trace(e: Env, contributionId: string) {
-  const c = e.db.get('SELECT c.*, coalesce(i.name,g.title) purpose FROM contributions c LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals g ON g.id=c.goal_id WHERE c.id=?', contributionId); if (!c) throw notFound('That contribution');
+  const c = e.db.get(`SELECT c.*, coalesce(i.name,g.title,'${ANY}') purpose FROM contributions c LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals g ON g.id=c.goal_id WHERE c.id=?`, contributionId); if (!c) throw notFound('That contribution');
   const out: { at: string; type: string; text: string; amount: number }[] = [], add = (at: string, type: string, text: string, amount: number) => out.push({ at, type, text, amount });
-  if (c.confirmed_at || ['refund_due', 'refunded'].includes(c.status)) add(c.confirmed_at ?? c.created_at, 'paid', `Paid towards ${c.purpose}. ${c.preference === 'flexible' ? 'May be used for something else on the registry' : `Only for ${c.purpose}`}`, c.amount);
+  if (c.confirmed_at || ['refund_due', 'refunded'].includes(c.status)) add(c.confirmed_at ?? c.created_at, 'paid', !c.item_id && !c.goal_id ? 'Paid, for them to choose what it helps with. Never as cash' : `Paid towards ${c.purpose}. ${c.preference === 'flexible' ? 'May be used for something else on the registry' : `Only for ${c.purpose}`}`, c.amount);
   for (const a of e.db.all(`SELECT a.*, coalesce(i.name,g.title) name FROM allocations a LEFT JOIN registry_items i ON i.id=a.item_id LEFT JOIN goals g ON g.id=a.goal_id WHERE a.contribution_id=? AND a.parent_id IS NOT NULL`, contributionId)) {
     const parent = e.db.get('SELECT status FROM allocations WHERE id=?', a.parent_id)!; if (parent.status === 'split') continue;
     add(a.created_at, 'moved', a.kind === 'waiting' ? `Set aside until something else is chosen: ${a.reason}` : `Moved to ${a.name}${a.reason ? `: ${a.reason}` : ''}`, a.amount);
@@ -278,7 +300,7 @@ export function trace(e: Env, contributionId: string) {
   return out.sort((x, y) => x.at.localeCompare(y.at) || rank.indexOf(x.type) - rank.indexOf(y.type));
 }
 function ownerContributions(e: Env, registryId: string) {
-  return e.db.all(`SELECT c.id, c.name, c.anonymous, c.amount, c.preference, c.status, c.confirmed_at at, coalesce(i.name,g.title) purpose FROM contributions c LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals g ON g.id=c.goal_id
+  return e.db.all(`SELECT c.id, c.name, c.anonymous, c.amount, c.preference, c.status, c.confirmed_at at, coalesce(i.name,g.title,'${ANY}') purpose FROM contributions c LEFT JOIN registry_items i ON i.id=c.item_id LEFT JOIN goals g ON g.id=c.goal_id
     WHERE c.registry_id=? AND c.status IN ('confirmed','refund_due','refunded') ORDER BY c.confirmed_at DESC, c.created_at DESC`, registryId)
     .map(({ anonymous, ...c }) => ({ ...c, name: anonymous ? null : c.name, now: whereabouts(e, c.id).map((w) => ({ kind: w.kind, name: w.name, amount: w.amount, status: w.status, orderStatus: w.orderStatus, payoutStatus: w.payoutStatus })) }));
 }

@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { CATEGORIES } from '../../shared/domain';
-import { type Env, conflict, iso, notFound, rid } from '../core/env';
+import { type Env, type Row, conflict, iso, notFound, rid } from '../core/env';
 import { type C, type Vars, body, me, need, phoneOpt, text } from '../core/http';
 import { okImage, saveUpload } from '../services/images';
 import { fulfil, retryHeld } from '../services/orders';
@@ -39,13 +39,18 @@ export function retailerRoutes(e: Env) {
     e.db.run('UPDATE retailers SET tagline=?,location=?,phone=?,delivery_note=? WHERE id=?', b.tagline, b.location, b.phone || null, b.deliveryNote, mine(c).id); return c.json({ ok: true });
   });
   r.get('/products', (c) => c.json(e.db.all("SELECT p.*, (SELECT count(*) FROM registry_items i WHERE i.product_id=p.id AND i.status='active') wanted FROM products p WHERE retailer_id=? ORDER BY p.status, p.name", mine(c).id)));
+  /** People gave towards a gift by this name and description. Once money is in, that's what it stays, whatever the shop's listing says later. */
+  const TAKEN = "(EXISTS (SELECT 1 FROM allocations a WHERE a.item_id=registry_items.id AND a.status IN ('active','spent')) OR EXISTS (SELECT 1 FROM contributions c WHERE c.item_id=registry_items.id AND c.status='pending') OR EXISTS (SELECT 1 FROM reallocations m WHERE m.to_id=registry_items.id AND m.status='asking'))";
+  const relabel = (id: string, was: Row, name: string, image: string) => { e.db.run(`UPDATE registry_items SET about=? WHERE product_id=? AND status='active' AND about='' AND ${TAKEN}`, was.description, id); e.db.run(`UPDATE registry_items SET name=?, image=? WHERE product_id=? AND status='active' AND NOT ${TAKEN}`, name, image, id); };
   const insert = (rt: string, b: z.output<typeof product>) => { const id = `pr_${rid()}`; e.db.run('INSERT INTO products VALUES (?,?,?,?,?,?,?,?,?,?,?)', id, rt, b.name, b.description, b.category, b.price, b.stock, b.image, b.status, iso(e), iso(e)); return id; };
   r.post('/products', async (c) => { const b = await body(c, product); return c.json({ id: insert(mine(c).id, b) }, 201); });
   r.put('/products/:id', async (c) => {
-    const b = await body(c, product), id = c.req.param('id');
+    const b = await body(c, product.extend({ stockWas: z.number().int().optional() })), id = c.req.param('id');
     e.db.tx(() => {
-      if (!e.db.run('UPDATE products SET name=?,description=?,category=?,price=?,stock=?,image=?,status=?,updated_at=? WHERE id=? AND retailer_id=?', b.name, b.description, b.category, b.price, b.stock, b.image, b.status, iso(e), id, mine(c).id)) throw notFound('That product');
-      e.db.run("UPDATE registry_items SET name=?, image=? WHERE product_id=? AND status='active'", b.name, b.image, id);
+      const was = e.db.get('SELECT * FROM products WHERE id=? AND retailer_id=?', id, mine(c).id); if (!was) throw notFound('That product');
+      // Some may have sold since the form was opened. If this shop didn't touch the number, neither do we.
+      const stock = b.stockWas === b.stock ? was.stock : b.stock;
+      relabel(id, was, b.name, b.image); if (!e.db.run('UPDATE products SET name=?,description=?,category=?,price=?,stock=?,image=?,status=?,updated_at=? WHERE id=? AND retailer_id=?', b.name, b.description, b.category, b.price, stock, b.image, b.status, iso(e), id, mine(c).id)) throw notFound('That product');
       retryHeld(e, 'product_id', id);
     });
     return c.json({ ok: true });
@@ -62,13 +67,13 @@ export function retailerRoutes(e: Env) {
     b.rows.forEach((x, i) => { const p = product.safeParse(x); if (p.success) good.push(p.data); else errors.push({ row: i + 2, message: p.error.issues.map((q) => `${q.path.join('.')}: ${q.message}`).join(' ') }); });
     if (errors.length) return c.json({ error: { code: 'rows', message: `${errors.length} ${errors.length === 1 ? 'row needs' : 'rows need'} fixing. Nothing was saved.`, rows: errors.slice(0, 20) } }, 422);
     let added = 0, updated = 0; const rt = mine(c).id;
-    e.db.tx(() => { for (const p of good) { const x = e.db.get('SELECT id,image FROM products WHERE retailer_id=? AND lower(name)=lower(?)', rt, p.name); if (x) { e.db.run('UPDATE products SET description=?,category=?,price=?,stock=?,image=?,updated_at=? WHERE id=?', p.description, p.category, p.price, p.stock, p.image || x.image, iso(e), x.id); retryHeld(e, 'product_id', x.id); updated++; } else { insert(rt, p); added++; } } });
+    e.db.tx(() => { for (const p of good) { const x = e.db.get('SELECT id,name,image,description FROM products WHERE retailer_id=? AND lower(name)=lower(?)', rt, p.name); if (x) { relabel(x.id, x, x.name, p.image || x.image); e.db.run('UPDATE products SET description=?,category=?,price=?,stock=?,image=?,updated_at=? WHERE id=?', p.description, p.category, p.price, p.stock, p.image || x.image, iso(e), x.id); retryHeld(e, 'product_id', x.id); updated++; } else { insert(rt, p); added++; } } });
     return c.json({ added, updated });
   });
   r.get('/orders', (c) => c.json(e.db.all(`SELECT o.id,o.number,o.status,o.qty,o.total,o.note,o.commission_bps bps,o.created_at,o.updated_at,i.name item,i.image,g.occasion,g.event_date eventDate,g.delivery_name dName,g.delivery_phone dPhone,g.delivery_area dArea,g.delivery_notes dNotes
      FROM orders o JOIN registry_items i ON i.id=o.item_id JOIN registries g ON g.id=o.registry_id WHERE o.retailer_id=? AND o.status IN ${VISIBLE} AND EXISTS (SELECT 1 FROM order_events v WHERE v.order_id=o.id AND v.status='awaiting_retailer') ORDER BY o.updated_at DESC`, mine(c).id)
     // An address is only shared while the shop needs it to deliver.
-    .map((o) => ['awaiting_retailer', 'placed', 'dispatched'].includes(o.status) ? o : { ...o, dPhone: '', dNotes: '' })));
+    .map((o) => ['awaiting_retailer', 'placed', 'dispatched'].includes(o.status) ? o : { ...o, dName: '', dPhone: '', dArea: '', dNotes: '' })));
   r.post('/orders/:id/:action', async (c) => {
     const a = z.enum(['accept', 'decline', 'dispatch', 'deliver']).safeParse(c.req.param('action')); if (!a.success) throw notFound('That action');
     const b = await body(c, z.object({ note: text(200).default('') })), s = mine(c);

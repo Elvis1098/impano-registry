@@ -43,7 +43,7 @@ test('getting two of six leaves four, and letting go puts them back', async () =
 test('a gift still short on its date is refunded that day, and the owner is warned first', async () => {
   const w = await world(), o = await owner(w); await o.c('POST', `${o.path}/items`, HOODIE); const g = await w.give('Green hoodie', { amount: 5000 }); await w.settle(g.body.next);
   const due = (await w.guest('GET', `/receipts/${g.body.token}`)).body.decideBy; assert.match(due, /^\d{4}-\d\d-\d\d$/); const days = Math.round((Date.parse(due) - w.env.clock.now()) / DAY);
-  w.tick((days - 3) * DAY); await w.reg(); assert.equal((await w.item('Green hoodie')).raised, 5000); assert.equal(w.env.db.all("SELECT 1 FROM notifications WHERE title='Some shared gifts are still short'").length, 1); await w.reg(); assert.equal(w.env.db.all("SELECT 1 FROM notifications WHERE title='Some shared gifts are still short'").length, 1, 'once');
+  w.tick((days - 3) * DAY); await w.reg(); assert.equal((await w.item('Green hoodie')).raised, 5000); assert.equal(w.env.db.all("SELECT 1 FROM notifications WHERE title='Some money will be sent back in a week'").length, 1); await w.reg(); assert.equal(w.env.db.all("SELECT 1 FROM notifications WHERE title='Some money will be sent back in a week'").length, 1, 'once');
   w.tick(5 * DAY); await w.reg(); assert.equal((await w.item('Green hoodie')).raised, 0); assert.ok(['refund_due', 'refunded'].includes((await w.guest('GET', `/receipts/${g.body.token}`)).body.status)); sound(w);
 });
 test('goals keep their own deadline: a gift’s refund date never touches them', async () => {

@@ -33,9 +33,10 @@ export function authRoutes(e: Env, t: SessionTransport) {
   const createUser = async (c: C, name: string, who: string, pw: string, role: 'customer' | 'retailer', retailerId: string | null) => {
     const id = identity(who);
     if (!id) throw new AppError(422, 'invalid', 'Please check the highlighted fields.', { login: 'Enter a phone number like 078 812 3456, or an email address.' });
-    if (e.db.get('SELECT 1 FROM users WHERE email=? OR phone=?', id.email, id.phone)) throw new AppError(422, 'taken', 'You already have an account.', { login: 'There’s already an account with this. Sign in instead.' });
+    const free = () => { if (e.db.get('SELECT 1 FROM users WHERE email=? OR phone=?', id.email, id.phone)) throw new AppError(422, 'taken', 'You already have an account.', { login: 'There’s already an account with this. Sign in instead.' }); }; free();
     const u = { id: `us_${rid()}`, role, name, ...id, retailer_id: retailerId };
-    e.db.run('INSERT INTO users (id,role,name,email,phone,password_hash,retailer_id,created_at) VALUES (?,?,?,?,?,?,?,?)', u.id, role, name, id.email, id.phone, await hashPassword(pw), retailerId, iso(e));
+    const hash = await hashPassword(pw); free(); // Checked again: someone tapping twice gets the same answer as someone who was slower.
+    e.db.run('INSERT INTO users (id,role,name,email,phone,password_hash,retailer_id,created_at) VALUES (?,?,?,?,?,?,?,?)', u.id, role, name, id.email, id.phone, hash, retailerId, iso(e));
     await openSession(e, t, c, u.id); c.set('user', u);
   };
   r.post('/signup', limit(e, 'signup', 8, 60_000), async (c) => {

@@ -15,7 +15,7 @@ export function createApi(e: Env, session: SessionTransport, clientKey: (c: C) =
     // Cross-site requests can't set a JSON content type without a preflight we never grant; Origin is checked as well.
     if (!['GET', 'HEAD'].includes(c.req.method) && !c.req.path.startsWith('/api/webhooks/')) {
       const o = c.req.header('origin');
-      if (o && o !== 'null' && new URL(o).host !== (c.req.header('x-forwarded-host') ?? c.req.header('host') ?? new URL(c.req.url).host)) throw new AppError(403, 'origin', 'That request came from another site.');
+      if (o && o !== 'null' && (URL.canParse(o) ? new URL(o).host : '') !== (c.req.header('x-forwarded-host') ?? c.req.header('host') ?? new URL(c.req.url).host)) throw new AppError(403, 'origin', 'That request came from another site.');
       if (c.req.method !== 'DELETE' && !(c.req.header('content-type') ?? '').startsWith('application/json')) throw new AppError(400, 'content_type', 'Send JSON.');
     }
     await next(); c.header('Cache-Control', 'no-store');
