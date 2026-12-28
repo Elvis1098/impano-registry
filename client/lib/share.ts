@@ -1,5 +1,9 @@
-import { host } from './api';
+import { host, registryCode } from './api';
 export const registryUrl = (slug: string) => host.shareUrl(`/r/${slug}`);
+/** Straight to one gift, so a friend who opens the link sees what they were told about, not a list to search. */
+export const giftUrl = (slug: string, id: string) => host.shareUrl(`/r/${slug}/g/${id}`);
+/** A private registry's link is no use without its code. Someone who got in with one can pass it on. */
+export const withCode = (text: string, slug: string, code = registryCode.get(slug)) => (code ? `${text} The code is ${code}.` : text);
 export const whatsapp = (text: string, phone = '') => `https://wa.me/${phone.replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
 export async function copy(text: string) {
   try { await navigator.clipboard.writeText(text); return true; } catch { /* fall through to the older way */ }

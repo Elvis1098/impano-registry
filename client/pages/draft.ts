@@ -1,8 +1,8 @@
 import type { GoalDraft } from '../ui/goals';
 /** A registry in progress. It lives in this browser until the person creates an account and publishes. */
 export interface DraftItem { source: 'partner' | 'external' | 'custom'; productId?: string; url?: string; name: string; image: string; price: number; seller: string; imagePos?: string; about?: string; note?: string; qty?: number; priority?: string; group?: boolean }
-export interface Draft { step: number; occasion: string; title: string; hosts: string; eventDate: string; story: string; cover: string; coverPos: string; privacy: 'public' | 'unlisted' | 'private'; items: DraftItem[]; goals: GoalDraft[] }
-export const EMPTY: Draft = { step: 0, occasion: '', title: '', hosts: '', eventDate: '', story: '', cover: '', coverPos: '50 50 1', privacy: 'unlisted', items: [], goals: [] };
+export interface Draft { step: number; occasion: string; title: string; hosts: string; eventDate: string; story: string; cover: string; coverPos: string; privacy: 'public' | 'unlisted' | 'private'; anyAmount: boolean; showOwner: boolean; items: DraftItem[]; goals: GoalDraft[] }
+export const EMPTY: Draft = { step: 0, occasion: '', title: '', hosts: '', eventDate: '', story: '', cover: '', coverPos: '50 50 1', privacy: 'unlisted', anyAmount: true, showOwner: true, items: [], goals: [] };
 /** Photos waiting on this device are the first thing to go if it runs out of room. */
 const light = <T extends { image: string }>(x: T): T => (x.image.startsWith('data:') ? { ...x, image: '' } : x);
 const KEY = 'impano:draft:1'; let memory: Draft = EMPTY;
