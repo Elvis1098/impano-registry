@@ -88,3 +88,22 @@ The draft plan was given to one of the AI reviewers to argue with. What changed 
 - Kinyarwanda is not machine-translated here. A wrong word about consent or refunds could mislead someone about their money.
 
 Order of work: 1. consent, refunds and complaints. 2. Checkout and retry. 3. Sharing one gift. 4. Who it's for, and photos. 5. The gift list. 6. Creating. 7. Any amount. 8. Owner pages and home. 9. Remaining engineering. 10. Formatting the code.
+
+## After the work
+
+Scored by the same AI that did the work, so read these as a self-assessment. Nobody outside the project has used it yet.
+
+| Area | Before | After | What holds it back now |
+|---|---|---|---|
+| Visual design | 7 | 7.5 | Still no people in our own pictures; warmth depends on owners adding a photo |
+| User experience | 6.5 | 8 | Not tried by real guests |
+| Public registry | 6 | 8 | The organiser's name isn't an identity check |
+| Contribution | 6.5 | 8 | The real MoMo step will be harder than the test one |
+| Mobile | 6.5 | 8 | Tested in an emulated phone browser, not on real, slow phones |
+| Functionality | 7 | 8 | Messages to givers are still sent by hand |
+| Technical quality | 6.5 | 7.5 | Some long components; one server, one database file |
+| Commercial readiness | 4.5 | 5 | Payments simulated, English only, no real shops |
+
+Findings 1 to 12 and 14 to 29 are done. Finding 13, Kinyarwanda and French, is not: it needs a professional translator. The idea of showing how long an organiser has had an account was dropped, because it could read as a check we don't make.
+
+Known gaps: money for a goal or gift that reached its price but was never used has no automatic refund; administrators' menu still has fifteen entries; our pictures show objects, not people.
