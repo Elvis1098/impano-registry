@@ -159,7 +159,15 @@ CREATE INDEX IF NOT EXISTS allocations_waiting ON allocations(kind, status, use_
 CREATE INDEX IF NOT EXISTS claims_by_item ON external_claims(item_id);
 CREATE INDEX IF NOT EXISTS items_by_product ON registry_items(product_id);
 `;
-export const SCHEMA = BASE + V2 + Object.entries(REBUILT).map(([n, body]) => `CREATE TABLE ${n} ${body};`).join('\n') + REBUILT_INDEXES + V4_ALSO + V5_INDEXES;
+export const SCHEMA =
+  BASE +
+  V2 +
+  Object.entries(REBUILT)
+    .map(([n, body]) => `CREATE TABLE ${n} ${body};`)
+    .join('\n') +
+  REBUILT_INDEXES +
+  V4_ALSO +
+  V5_INDEXES;
 
 /**
  * v1 knew one place for each contribution: the gift it was paid towards. Those people were never asked whether their money
@@ -181,7 +189,9 @@ INSERT INTO ledger_entries (txn,account,debit,credit,ref,created_at) SELECT 'v2_
 INSERT INTO ledger_entries (txn,account,debit,credit,ref,created_at) SELECT 'v2_'||id,'refunds_due',0,amount,id,created_at FROM refunds WHERE status<>'succeeded';
 CREATE TABLE new_disputes ${REBUILT.disputes};
 INSERT INTO new_disputes (id,order_id,contribution_id,opened_by,topic,details,status,resolution,created_at,resolved_at) SELECT id,order_id,contribution_id,opened_by,topic,details,status,resolution,created_at,resolved_at FROM disputes;
-${Object.keys(REBUILT).map((n) => `DROP TABLE ${n}; ALTER TABLE new_${n} RENAME TO ${n};`).join('\n')}
+${Object.keys(REBUILT)
+  .map((n) => `DROP TABLE ${n}; ALTER TABLE new_${n} RENAME TO ${n};`)
+  .join('\n')}
 ${REBUILT_INDEXES}
 PRAGMA user_version = 2;
 `;
@@ -190,7 +200,8 @@ PRAGMA user_version = 2;
  * unless the owner said otherwise. A dearer gift that's switched off was switched off by its owner, so it stays that way.
  * An order that went back to collecting gathers part-gifts too, whoever started it.
  */
-const TO_V3 = "UPDATE registry_items SET group_enabled=1 WHERE source='partner' AND group_enabled=0 AND (qty>1 OR price<100000);\n  UPDATE orders SET is_group=1 WHERE is_group=0 AND status='awaiting_contributions'";
+const TO_V3 =
+  "UPDATE registry_items SET group_enabled=1 WHERE source='partner' AND group_enabled=0 AND (qty>1 OR price<100000);\n  UPDATE orders SET is_group=1 WHERE is_group=0 AND status='awaiting_contributions'";
 /** v4: gifts an owner describes themselves, and pots for gifts no partner shop sells. */
 const TO_V4 = `
 ALTER TABLE registries ADD COLUMN handover TEXT NOT NULL DEFAULT '';
@@ -214,18 +225,39 @@ PRAGMA user_version = 5;
 `;
 export function migrate(db: { exec(s: string): void; get<T>(s: string): T | undefined }) {
   let v = db.get<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0;
-  if (v === 0) { db.exec(SCHEMA); db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`); return true; }
+  if (v === 0) {
+    db.exec(SCHEMA);
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    return true;
+  }
   // Rebuilding a table others point at needs the checks off, so each rebuild proves its references before it's kept.
   const rebuild = (to: number, sql: string) => {
     db.exec('PRAGMA foreign_keys=OFF');
-    try { db.exec(`BEGIN;${sql}`); const bad = db.get('PRAGMA foreign_key_check'); if (bad) throw new Error(`The upgrade to v${to} left a broken reference.`); db.exec('COMMIT'); }
-    catch (x) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw x; } finally { db.exec('PRAGMA foreign_keys=ON'); }
+    try {
+      db.exec(`BEGIN;${sql}`);
+      const bad = db.get('PRAGMA foreign_key_check');
+      if (bad) throw new Error(`The upgrade to v${to} left a broken reference.`);
+      db.exec('COMMIT');
+    } catch (x) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* already rolled back */
+      }
+      throw x;
+    } finally {
+      db.exec('PRAGMA foreign_keys=ON');
+    }
     v = to;
   };
   if (v === 1) rebuild(2, TO_V2);
-  if (v === 2) { db.exec(`BEGIN;${TO_V3};PRAGMA user_version = 3;COMMIT`); v = 3; }
+  if (v === 2) {
+    db.exec(`BEGIN;${TO_V3};PRAGMA user_version = 3;COMMIT`);
+    v = 3;
+  }
   if (v === 3) rebuild(4, TO_V4);
   if (v === 4) rebuild(5, TO_V5);
-  if (v !== SCHEMA_VERSION) throw new Error(`Database is at schema v${v}; this build expects v${SCHEMA_VERSION}.`);
+  if (v !== SCHEMA_VERSION)
+    throw new Error(`Database is at schema v${v}; this build expects v${SCHEMA_VERSION}.`);
   return false;
 }

@@ -12,6 +12,7 @@
     "start": "node --disable-warning=ExperimentalWarning --import tsx server/node/main.ts",
     "seed": "node --disable-warning=ExperimentalWarning --import tsx server/node/seed-cli.ts",
     "typecheck": "tsc --noEmit",
+    "format": "prettier --write client server shared preview tests scripts",
     "test": "node --disable-warning=ExperimentalWarning --import tsx --test tests/unit/*.test.ts",
     "test:e2e": "node tests/e2e/journeys.mjs && node tests/e2e/goals.mjs && node tests/e2e/custom.mjs && node tests/e2e/second-chances.mjs && node tests/e2e/open-gifts.mjs",
     "build:preview": "vite build --config vite.preview.config.ts"
@@ -36,6 +37,7 @@
     "@types/react-dom": "^19.3.0",
     "@types/sql.js": "^1.16.1",
     "@vitejs/plugin-react": "^6.4.0",
+    "prettier": "^3.10.3",
     "typescript": "^7.1.2",
     "vite": "^8.4.5"
   }

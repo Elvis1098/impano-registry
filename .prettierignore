@@ -1,0 +1,8 @@
+dist
+dist-preview
+node_modules
+public
+tools
+*.md
+package-lock.json
+data

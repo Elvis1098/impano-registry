@@ -9,8 +9,17 @@ export interface Db {
   /** Synchronous and serialised, so check-then-write inside is race-free. */
   tx<T>(fn: () => T): T;
 }
-export interface Storage { saveImage(bytes: Uint8Array, mime: string): Promise<string> }
-export interface LinkMeta { name: string; image: string; price: number | null; currency: string; retailer: string; url: string }
+export interface Storage {
+  saveImage(bytes: Uint8Array, mime: string): Promise<string>;
+}
+export interface LinkMeta {
+  name: string;
+  image: string;
+  price: number | null;
+  currency: string;
+  retailer: string;
+  url: string;
+}
 export interface Env {
   db: Db;
   storage: Storage;
@@ -25,7 +34,14 @@ export interface Env {
   clock: { now(): number };
 }
 export class AppError extends Error {
-  constructor(public status: 400 | 401 | 403 | 404 | 409 | 422 | 429 | 502, public code: string, message: string, public fields?: Record<string, string>) { super(message); }
+  constructor(
+    public status: 400 | 401 | 403 | 404 | 409 | 422 | 429 | 502,
+    public code: string,
+    message: string,
+    public fields?: Record<string, string>,
+  ) {
+    super(message);
+  }
 }
 export const notFound = (what = 'That page') => new AppError(404, 'not_found', `${what} could not be found.`);
 export const conflict = (m: string, code = 'conflict') => new AppError(409, code, m);
@@ -37,4 +53,12 @@ export function rid(len = 14) {
 }
 export const iso = (e: Env, offsetMs = 0) => new Date(e.clock.now() + offsetMs).toISOString();
 export const slugify = (s: string) =>
-  s.normalize('NFKD').replace(/[\u0300-\u036f’'“”]/g, '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48).replace(/-+$/, '');
+  s
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f’'“”]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+    .replace(/-+$/, '');

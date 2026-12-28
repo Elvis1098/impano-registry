@@ -5,4 +5,14 @@ import './styles/index';
 import App from './App';
 import { SessionProvider } from './lib/session';
 import { Toasts } from './ui/index';
-createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><SessionProvider><Toasts><App /></Toasts></SessionProvider></BrowserRouter></StrictMode>);
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <BrowserRouter>
+      <SessionProvider>
+        <Toasts>
+          <App />
+        </Toasts>
+      </SessionProvider>
+    </BrowserRouter>
+  </StrictMode>,
+);
