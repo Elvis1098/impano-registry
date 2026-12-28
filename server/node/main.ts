@@ -40,4 +40,6 @@ app.get('*', (c) => {
   const tags = `<title>${esc(title)}</title><meta name="description" content="${esc(desc)}"><meta property="og:type" content="website"><meta property="og:site_name" content="${BRAND.name}"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}"><meta property="og:image" content="${esc(origin + img)}"><meta name="twitter:card" content="summary_large_image">${slug && (g?.privacy !== 'public' || goal?.visibility === 'private') ? '<meta name="robots" content="noindex">' : ''}`;
   const known = !slug || g; return c.html(html.replace(/<title>[\s\S]*?<\/title>/, () => tags), known ? 200 : 404);
 });
-serve({ fetch: app.fetch, port }, () => console.log(`Impano is running at http://localhost:${port}${env.demo ? ' (demonstration data, test payments)' : ''}`));
+// The demonstration's passwords are printed in the README, so it's only offered to this computer unless someone says otherwise.
+const hostname = process.env.HOST ?? (env.demo && process.env.DEMO_MODE !== '1' ? '127.0.0.1' : undefined);
+serve({ fetch: app.fetch, port, hostname }, () => console.log(`Impano is running at http://localhost:${port}${env.demo ? ' (demonstration data, test payments)' : ''}`));

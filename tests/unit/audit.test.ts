@@ -263,3 +263,26 @@ test('two sign-ups with one number at the same moment get a clear answer', async
   assert.deepEqual((await Promise.all([go(), go()])).map((r) => r.status).sort(), [201, 422]);
   assert.equal((await w.guest('POST', '/auth/login', {}, { origin: 'nonsense' })).status, 403);
 });
+
+test('whatever people do, in whatever order, the books balance and no money is stranded', async () => {
+  for (const seed of [1, 2, 3, 4]) {
+    let s = seed; const roll = (n: number) => { s = (s * 1103515245 + 12345) % 2147483648; return Math.floor((s / 2147483648) * n); };
+    const w = await world(), o = await owner(w), admin = await w.login('admin'), open: string[] = [], tokens: string[] = [];
+    let paidIn = 0;
+    for (let k = 0; k < 45; k++) {
+      const list = (await w.reg()).items.filter((i: any) => i.source === 'partner' && i.remaining > 1000), i = list[roll(list.length)], pref = roll(2) ? 'flexible' : 'specific';
+      switch (roll(8)) {
+        case 0: case 1: if (i) { const g = await w.give(i.name, { amount: 500 + roll(Math.min(i.remaining, 90_000) - 500), preference: pref }); if (g.status === 201) { open.push(g.body.next); tokens.push(g.body.token); } } break;
+        case 2: { const g = await w.guest('POST', `/r/${w.slug}/any/give`, { name: 'T', method: 'card', amount: 500 + roll(60_000) }); if (g.status === 201) { open.push(g.body.next); tokens.push(g.body.token); } break; }
+        case 3: case 4: { const n = open.pop(); if (n && (await w.settle(n, roll(5) ? 'approve' : 'decline')).status === 200) paidIn++; break; }
+        case 5: { const m = (await o.c('GET', `${o.path}/money`)).body, from = m.sources.filter((x: any) => x.canMove > 0), to = m.targets; if (from.length && to.length) { const a = from[roll(from.length)], b = to[roll(to.length)]; await o.move({ kind: a.kind, id: a.id }, { kind: b.kind, id: b.id }, 1 + roll(Math.min(a.canMove, b.remaining)), !!roll(2)); } break; }
+        case 6: { const x = w.env.db.all("SELECT id FROM orders WHERE status IN ('awaiting_contributions','fully_funded','awaiting_retailer')"); if (x.length) await admin('POST', `/admin/orders/${x[roll(x.length)]!.id}/cancel`, { reason: 'Test' }); break; }
+        case 7: w.tick(roll(3) * DAY + roll(20) * MIN); break;
+      }
+      sound(w);
+    }
+    assert.ok(paidIn > 2);
+    w.tick(200 * DAY); await w.reg(); sound(w);
+    for (const t of tokens) assert.ok(!(await receipt(w, t)).where.some((x: any) => x.kind === 'waiting' && x.status === 'active'), `seed ${seed}: nothing waits past its date`);
+  }
+});

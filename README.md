@@ -63,7 +63,10 @@ npm run test:e2e      # buying, goals and moving money in a real browser, phone 
 
 ## Goals and changing plans
 
-- Every giver chooses, with nothing selected for them: **flexible** (may go to something else on the same registry) or **specific** (ask me first).
+- Money is **specific** (ask me first, or refund me) unless the giver changes it to **flexible** (may go to something else on the same registry). The checkout says so in one line.
+- **Any amount, they choose** is a contribution with no gift or goal. It's always flexible, sits in `waiting_funds` until the owner places it, can't exceed what the list still needs, and is refunded on the registry's refund date if it's unused. Owners can switch it off.
+- A question to givers is tied to the name they were shown. A goal or gift can't be renamed while one is open.
+- A complaint is refunded from wherever that person's money is now, and touches nobody else's.
 - A contribution never changes: who gave, how much, what for and their choice. `allocations` rows say where the money is now. A move ends one row and starts another, so the history is complete.
 - Flexible money moves when the owner confirms a preview, and the giver is told. Specific money moves only after its giver says yes. No answer in 14 days means no.
 - A shared gift that never reaches its price is refunded 30 days after the event (90 days after the first payment if there's no date). `services/deadline.ts` gives both the date guests see and the refund that follows. Goals keep their own deadline.
@@ -81,14 +84,17 @@ npm run test:e2e      # buying, goals and moving money in a real browser, phone 
 The server refuses to start with `NODE_ENV=production` unless `DEMO_MODE=1` is set, because only the test payment provider is installed.
 
 1. **Decide who holds the money.** Pooling contributions, holding them for goals and paying third parties may need a licence from the National Bank of Rwanda, or a licensed partner that holds the funds. Get legal advice before choosing a provider. The ledger works either way.
-2. **Add a payment provider.** Implement `PaymentProvider` in `server/services/payment-provider.ts`, return it from `server/node/env.ts`, and point its webhook at `/api/webhooks/payments/<id>`. If its refunds finish later rather than at once, also handle its refund event; today a refund left in `processing` stays there.
+2. **Add a payment provider.** Implement `PaymentProvider` in `server/services/payment-provider.ts`, return it from `server/node/env.ts`, and point its webhook at `/api/webhooks/payments/<id>`. Its events may carry our own payment id as `reference`, so a charge that timed out can still be matched, and may report `refund_succeeded` or `refund_failed` later. An administrator can also close a refund left in `processing` by hand.
 3. **Send messages.** Owners and shops see notifications inside the product. Messages to givers appear on their receipt and queue under Admin, Messages, where someone sends each by WhatsApp. `server/services/notify.ts` is the one place to automate SMS, WhatsApp or email. Resetting a forgotten password and verifying a phone number need this first.
 4. **Move to shared storage.** One process with SQLite is fine for a pilot. For more, implement `Db` for PostgreSQL, keep uploads in object storage, and move rate limits out of memory.
+
+   Known gap: money for a goal or shared gift that reached its price but was never used stays put until the owner or an administrator acts. There's no automatic refund for it.
 5. **Review** the privacy and terms drafts, data-protection registration, tax on commission, and the name "Impano" as a trademark.
 
 | Variable | Meaning |
 | --- | --- |
 | `PORT`, `DATA_DIR` | Default 4000 and `./data` |
+| `HOST` | Address to listen on. The demonstration answers only this computer unless you set this or `DEMO_MODE=1` |
 | `PUBLIC_URL` | Your address, used in link previews |
 | `TRUST_PROXY=1` | Only behind a proxy that sets `X-Forwarded-For` |
 | `DEMO_MODE` | `1` loads sample data, `0` starts empty |
